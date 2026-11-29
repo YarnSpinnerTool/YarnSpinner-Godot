@@ -9,9 +9,9 @@ using Godot;
 namespace YarnSpinnerGodot;
 
 /// <summary>
-/// A <see cref="MonoBehaviour"/> that can present lines and options to the
-/// user, when it receives them from a  <see cref="DialogueRunner"/>.
-/// Important: When implementing this interface, your class should extend from Godot.Node.
+/// A <see cref="Godot.Node"/> that is informed of important events occurring in your dialogue,
+/// when it receives them from a <see cref="DialogueRunner"/> and are used for a variety of different tasks.
+/// Primarily these are how you show lines and options to the player.
 /// </summary>
 /// <remarks>
 /// <para>When the Dialogue Runner encounters content that the user should
@@ -82,9 +82,7 @@ public interface DialoguePresenterBase
     /// <seealso cref="RunOptionsAsync(DialogueOption[],
     /// CancellationToken)"/>
     public async YarnTask RunLineAsync(LocalizedLine line, LineCancellationToken token)
-    {
-    }
-
+        => await YarnTask.CompletedTask;
 
     /// <summary>
     /// Called by the <see cref="DialogueRunner"/> to signal that a set of
@@ -125,50 +123,65 @@ public interface DialoguePresenterBase
     /// <seealso cref="RunLineAsync(LocalizedLine, LineCancellationToken)"/>
     /// <seealso cref="DialogueRunner.NoOptionSelected"/> 
     public async YarnTask<DialogueOption?> RunOptionsAsync(DialogueOption[] dialogueOptions,
-        CancellationToken cancellationToken)
-    {
-        // default implementation.
-        return await DialogueRunner.NoOptionSelected;
-    }
-
-    /// <summary>Called by the <see cref="DialogueRunner"/> to signal that
-    /// dialogue has started.</summary>
-    /// <remarks>
-    /// <para>This method is called before any content (that is, lines,
-    /// options or commands) are delivered.</para>
-    /// <para>This method is a good place to perform tasks like preparing
-    /// on-screen dialogue UI (for example, turning on a letterboxing
-    /// effect, or making dialogue UI elements visible.)
-    /// </para>
-    /// <para style="note">The default implementation of this method does
-    /// nothing.</para>
-    /// </remarks>
-    /// <returns>A task that represents any work done by this Dialogue Presenter in order to get ready for dialogue to run.</returns>
-    public YarnTask OnDialogueStartedAsync()
-    {
-        return YarnTask.CompletedTask;
-    }
+        LineCancellationToken cancellationToken) => await YarnTask<DialogueOption?>.FromResult(null);
 
     /// <summary>
-    /// Called by the <see cref="DialogueRunner"/> to signal that the
-    /// dialogue has ended, and no more lines will be delivered.
+    /// Called by the dialogue runner whenever a command is encountered in the dialogue.
     /// </summary>
     /// <remarks>
-    /// <para>This method is called after the last piece of content (that
-    /// is, lines, options or commands) finished running.</para>
-    /// <para>This method is a good place to perform tasks like dismissing
-    /// on-screen dialogue UI (for example, turning off a letterboxing
-    /// effect, or hiding dialogue UI elements.)
+    /// This is called on all presenters <b>before</b> the normal command dispatch flow occurs.
+    /// You cannot prevent the normal command dispatch happening from within your presenter.
+    /// But if this will be called regardless of if there are any handlers for the command registered on the dialogue runner.
+    /// <para>
+    /// Because the nature of command parsing has more edge-cases than it might first seem if you do want to perform your own processing here, the <see cref="DialogueRunner.SplitCommandText(string)" /> method handles splitting apart the command into it's parameters for you.
+    /// While a command is just a series of individual words the way it ends up being broken up and how escape characters work changes on if strings are used within the command or not.
+    /// The first parameter of the command will always be name of the command.
     /// </para>
-    /// <para style="note">The default implementation of this method does
-    /// nothing.</para>
     /// </remarks>
-    /// <returns>A task that represents any work done by this Dialogue Presenter
-    /// in order to clean up after running dialogue.</returns>
-    public YarnTask OnDialogueCompleteAsync()
-    {
-        return YarnTask.CompletedTask;
-    }
+    /// <param name="command">The command. It's values come entirely from the Yarn</param>
+    /// <param name="cancellationToken">The cancellation token for this task, if cancelled this method should finish as soon as possible.</param>
+    public async YarnTask RunCommand(Yarn.Command command, LineCancellationToken cancellationToken) =>
+        await YarnTask.CompletedTask;
+
+    /// <remarks>
+    /// <para>
+    /// This method is called before any content (that is, lines, options or commands) are delivered.
+    /// </para>
+    /// <para>
+    /// This method is a good place to perform tasks like preparing on-screen dialogue UI (for example, turning on a letterboxing effect, or making dialogue UI elements visible.)
+    /// </para>
+    /// <para style="note">
+    /// The default implementation of this method does nothing.</para>
+    /// </remarks>
+    /// <param name="token">The cancellation token for this task, if cancelled this method should finish as soon as possible.</param>
+    /// <returns>A task that represents any work done by this dialogue presenter in order to get ready for dialogue to run.</returns>
+    public async YarnTask OnDialogueStartedAsync(CancellationToken token) => await YarnTask.CompletedTask;
+
+    /// <inheritdoc cref="OnDialogueStartedAsync(CancellationToken)" />
+    [System.Obsolete("This method is deprecated in favour of OnDialogueStartedAsync(CancellationToken)")]
+    public async YarnTask OnDialogueStartedAsync() => OnDialogueStartedAsync(CancellationToken.None);
+
+    /// <summary>
+    /// Called by the <see cref="DialogueRunner"/> to signal that the dialogue has ended, and no more content will be delivered.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This method is called after the last piece of content (that is, lines, options or commands) finished running.
+    /// </para>
+    /// <para>
+    /// This method is a good place to perform tasks like dismissing on-screen dialogue UI (for example, turning off a letterboxing effect, or hiding dialogue UI elements.)
+    /// </para>
+    /// <para style="note">
+    /// The default implementation of this method does nothing.
+    /// </para>
+    /// </remarks>
+    /// <param name="token">The cancellation token for this task, if cancelled this method should finish as soon as possible.</param>
+    /// <returns>A task that represents any work done by this dialogue presenter in order to clean up after running dialogue.</returns>
+    public async YarnTask OnDialogueCompleteAsync(CancellationToken token) => await YarnTask.CompletedTask;
+
+    /// <inheritdoc cref="OnDialogueCompleteAsync(CancellationToken)" />
+    [System.Obsolete("This method is deprecated in favour of OnDialogueCompleteAsync(CancellationToken)")]
+    public async YarnTask OnDialogueCompleteAsync() => await OnDialogueCompleteAsync(CancellationToken.None);
 
     /// The collection of action markup handlers that the dialogue presenter
     /// uses when presenting content.
@@ -176,8 +189,11 @@ public interface DialoguePresenterBase
     public List<IActionMarkupHandler> ActionMarkupHandlers { get; }
 
     // these return void instead of YarnTask because currently the VM doesn't wait on node enter/exit so we can't either
-    public  void OnNodeEnter(string nodeName) { }
-    public  void OnNodeExit(string nodeName) { }
+    public void OnNodeEnter(string nodeName)
+    {
+    }
 
-    
+    public void OnNodeExit(string nodeName)
+    {
+    }
 }
