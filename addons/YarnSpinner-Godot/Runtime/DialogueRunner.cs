@@ -253,40 +253,7 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
     /// This allows a Yarn script to
     /// </remarks>
     [Export] public bool runSelectedOptionAsLine;
-
-    /// <summary>
-    /// An event that is called when a node starts running.
-    /// </summary>
-    /// <remarks>
-    /// This event receives as a parameter the name of the node that is
-    /// about to start running.
-    /// </remarks>
-    /// <seealso cref="NodeStartHandler"/>
-    [Signal]
-    public delegate void onNodeStartEventHandler(string nodeName);
-
-    /// <summary>
-    /// An signal that is emitted when a node is complete.
-    /// </summary>
-    /// <remarks>
-    /// This event receives as a parameter the name of the node that
-    /// just finished running.
-    /// </remarks>
-    /// <seealso cref="NodeCompleteHandler"/>
-    [Signal]
-    public delegate void onNodeCompleteEventHandler(string nodeName);
-
-    /// <summary>
-    /// A signal that is emitted when the dialogue starts running.
-    /// </summary>
-    [Signal]
-    public delegate void onDialogueStartEventHandler();
-
-    /// <summary>
-    /// A signal that is emitted once the dialogue has completed.
-    /// </summary>
-    [Signal]
-    public delegate void onDialogueCompleteEventHandler();
+ 
 
     /// <summary>
     /// Clear all event handlers for <see cref="onDialogueComplete"/>
@@ -363,6 +330,7 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
     /// </summary>
     private CancellationTokenSource? currentContentHurryUpSource;
 
+    private CancellationTokenSource? destroyCancellationToken;
     /// <summary>
     /// Used to control the completion event of stopping dialogue.
     /// </summary>
@@ -371,6 +339,12 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
     /// </remarks>
     private YarnTaskCompletionSource? dialogueCancellationCompletion;
 
+
+    public override void _EnterTree()
+    {
+        base._EnterTree();
+        dialogueCancellationCompletion = new();
+    }
 
     /// <summary>
     /// Called by Godot to start running dialogue if <see cref="autoStart"/>
@@ -494,6 +468,8 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
         CancelDialogue();
         dialogueCancellationSource?.Dispose();
         dialogueCancellationSource = null;
+        destroyCancellationToken?.Dispose();
+        destroyCancellationToken = null;
     }
 
     /// <summary>
