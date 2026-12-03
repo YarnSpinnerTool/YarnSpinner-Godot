@@ -5,547 +5,971 @@ Yarn Spinner is licensed to you under the terms found in the file LICENSE.md.
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Reflection;
-using System.Threading.Tasks;
 using Godot;
-using Yarn;
-using Node = Godot.Node;
+using Yarn.Shared;
 
 #nullable enable
+
 namespace YarnSpinnerGodot;
 
-using ActionRegistrationMethod = Action<IActionRegistration, RegistrationType>;
-using Converter = Func<string, int, object?>;
-
-public enum RegistrationType
+/// <summary>
+/// Provides a series of extensions and helper methods reflection types and their <see cref="Yarn.Shared.Action" /> (and related) forms.
+/// </summary>
+/// <remarks>
+/// These are mostly used when performing any runtime analysis and invocation of actions as opposed to the compiletime analysis and invocation.
+/// </remarks>
+public static class ActionExtensions
 {
     /// <summary>
-    /// Actions are being registered during a Yarn script compilation.
+    /// Converts a runtime Type into a Yarn NamedType
     /// </summary>
-    Compilation,
-
-    /// <summary>
-    /// Actions are being registered for runtime use (i.e. during gameplay.)
-    /// </summary>
-    Runtime
-}
-
-public interface ICommand
-{
-    string Name { get; }
-}
-
-internal static class DiagnosticUtility
-{
-    public static string EnglishPluraliseNounCount(int count, string name, bool prefixCount = false)
+    /// <param name="type">The type to be converted</param>
+    /// <returns>The Yarn NamedType equivalent</returns>
+    public static NamedType ToNamedType(this Type type)
     {
-        string result = count == 1 ? name : name + "s";
-        return prefixCount ? $"{count} {result}" : result;
+        bool isGodotNode = typeof(Godot.Node).IsAssignableFrom(type);
+        var nt = new NamedType($"global::{type.FullName}", type.Name, type.FullName ?? "NoFullType", YarnSpecialType.Other, isGodotNode);
+        return nt;
     }
+    /// <summary>
+    /// Given a reflection method info returns the string global string form of the method name
+    /// <param name="methodInfo">The methodinfo to convert</param>
+    /// </summary>
+    /// <returns>A string equivalent of the method</returns>
+    public static string GlobalMethodName(this MethodInfo methodInfo)
+    {
+        return $"global::{methodInfo.FullMethodName()}";
+    }
+    /// <summary>
+    /// Given a reflection method info returns a full form string form of the method name
+    /// </summary>
+    /// <param name="method">The methodinfo to convert</param>
+    /// <returns>A string equivalent of the method</returns>
+    public static string FullMethodName(this MethodInfo method)
+    {
+        return $"{method.DeclaringType!.FullName}.{method.Name}";
+    }
+    /// <summary>
+    /// Given a Type converts it into the Yarn.Shared.YarnSpecialType equivalent
+    /// </summary>
+    /// <param name="type">The type to convert</param>
+    /// <returns>the converted YarnSpecialType</returns>
+    public static YarnSpecialType ToSpecialType(this Type type)
+    {
+        Dictionary<Type, YarnSpecialType> basicReturns = new()
+        {
+            {typeof(string), YarnSpecialType.String},
+            {typeof(bool), YarnSpecialType.Boolean},
+            {typeof(int), YarnSpecialType.Int32},
+            {typeof(uint), YarnSpecialType.UInt32},
+            {typeof(short), YarnSpecialType.Int16},
+            {typeof(ushort), YarnSpecialType.UInt16},
+            {typeof(byte), YarnSpecialType.Byte},
+            {typeof(sbyte), YarnSpecialType.SByte},
+            {typeof(long), YarnSpecialType.Int64},
+            {typeof(ulong), YarnSpecialType.UInt64},
+            {typeof(float), YarnSpecialType.Single},
+            {typeof(double), YarnSpecialType.Double},
+            {typeof(decimal), YarnSpecialType.Decimal},
+        };
 
-    public static string EnglishPluraliseWasVerb(int count) => count == 1 ? "was" : "were";
+        if (basicReturns.TryGetValue(type, out var result))
+        {
+            return result;
+        }
+        return YarnSpecialType.Other;
+    }
 }
 
-public class Actions : ICommandDispatcher
+/// <summary>
+/// The "default" action registration system used 
+/// </summary>
+public partial class Actions : IActionRegistration
 {
-    internal class CommandRegistration : ICommand
+    private static string[] asyncReturns =
     {
-        public CommandRegistration(string name, Delegate @delegate)
+        "Yarn.Unity.YarnTask",
+        "System.Threading.Tasks.Task",
+        "Cysharp.Threading.Tasks.UniTask",
+        "UnityEngine.Awaitable",
+    };
+    private static Type[] asyncOpenReturns =
+    {
+        typeof(YarnSpinnerGodot.YarnTask<>),
+        typeof(System.Threading.Tasks.Task<>),
+    };
+    private static Dictionary<Type, ReturnType> basicReturns = new()
+    {
+        {typeof(string), ReturnType.String},
+        {typeof(bool), ReturnType.Boolean},
+
+        {typeof(int), ReturnType.Number},
+        {typeof(uint), ReturnType.Number},
+        {typeof(short), ReturnType.Number},
+        {typeof(ushort), ReturnType.Number},
+        {typeof(byte), ReturnType.Number},
+        {typeof(sbyte), ReturnType.Number},
+        {typeof(long), ReturnType.Number},
+        {typeof(ulong), ReturnType.Number},
+        {typeof(float), ReturnType.Number},
+        {typeof(double), ReturnType.Number},
+        {typeof(decimal), ReturnType.Number},
+    };
+
+    /// <summary>
+    /// Given a methodinfo collected via reflection converts into a <see cref="Yarn.Shared.Action"/>
+    /// </summary>
+    /// <param name="method">The method itseld</param>
+    /// <param name="yarnName">the yarn name of the method</param>
+    /// <param name="actionType">The type of the action, so is it a command or a function?</param>
+    /// <returns>The action. If something went wrong will be an <see cref="Yarn.Shared.InvalidAction"/> instead.</returns>
+    public static Yarn.Shared.Action ActionFromMethodInfo(MethodInfo method, string yarnName, ActionType actionType)
+    {
+        List<Parameter> parameters = new();
+        foreach (var paramInfo in method.GetParameters())
         {
-            Name = name;
-            Method = @delegate.Method;
-            Target = @delegate.Target;
-            Converters = CreateConverters(Method);
-            DynamicallyFindsTarget = false;
+            var p = ParameterFromInfo(paramInfo);
+            parameters.Add(p);
         }
 
-        public CommandRegistration(string name, MethodInfo method)
+        bool isInstance = true;
+
+        // super crude hack to make it "detect" if it is a local function or lambda
+        // this isn't realistically rigorous enough but will work for now I think
+        if (method.Name.Contains('<') &&  method.Name.Contains('>'))
         {
-            if (method.IsStatic)
+            isInstance = false;
+        }
+        if (method.IsStatic)
+        {
+            isInstance = false;
+        }
+            
+        foreach (var art in asyncReturns)
+        {
+            if (method.ReturnType.FullName == art)
             {
-                DynamicallyFindsTarget = false;
+                return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.AsyncVoid, method.DeclaringType.ToNamedType(), parameters.ToArray());
             }
-            else if (typeof(Node).IsAssignableFrom(method.DeclaringType))
+        }
+            
+        if (method.ReturnType == typeof(void))
+        {
+            return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.Void, method.DeclaringType.ToNamedType(), parameters.ToArray());
+        }
+        else if(basicReturns.ContainsKey(method.ReturnType))
+        {
+            return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, basicReturns[method.ReturnType], method.DeclaringType.ToNamedType(), parameters.ToArray());
+        }
+        else if (method.ReturnType.FullName == "UnityEngine.Coroutine")
+        {
+            return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.CoroutineVoid, method.DeclaringType.ToNamedType(), parameters.ToArray());
+        }
+        else if (method.ReturnType == typeof(IEnumerator))
+        {
+            return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.IEnumeratorVoid, method.DeclaringType.ToNamedType(), parameters.ToArray());
+        }
+        else
+        {
+            // ok so at this stage we are either an invalid action
+            // or we are a generic task
+            // which requires a bit more work
+            if (method.ReturnType.IsGenericType)
             {
-                // This method is an instance method on a Node (or one
-                // of its subclasses). We'll dynamically find a target to
-                // invoke the method on at runtime.
-                DynamicallyFindsTarget = true;
+                var wrappedTypes = method.ReturnType.GetGenericArguments();
+                if (wrappedTypes.Length == 1)
+                {
+                    var baseType = method.ReturnType.GetGenericTypeDefinition();
+                    var internalType = wrappedTypes[0];
+                    foreach (var art in asyncOpenReturns)
+                    {
+                        if (baseType == art)
+                        {
+                            if (basicReturns.ContainsKey(internalType))
+                            {
+                                switch (basicReturns[internalType])
+                                {
+                                    case ReturnType.String:
+                                        return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.AsyncString, method.DeclaringType.ToNamedType(), parameters.ToArray());
+                                    case ReturnType.Number:
+                                        return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.AsyncNumber, method.DeclaringType.ToNamedType(), parameters.ToArray());
+                                    case ReturnType.Boolean:
+                                        return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.Boolean, method.DeclaringType.ToNamedType(), parameters.ToArray());
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            else
+        }
+
+        return new InvalidAction(method.Name, actionType);
+    }
+
+    private static Parameter ParameterFromInfo(ParameterInfo parameterInfo)
+    {
+        // parameters are allowed to be
+        // various numeric types
+        // strings
+        // bools
+        // tokens
+        // as long as they are the last parameter
+        // enums
+        // as long as they are a Yarn Enum
+        // game objects
+        // component derived classes
+        // parameters can
+        // be an array of the above types
+        // as long as it is the last parameter
+        // and not a token
+        // have default values
+            
+        // is it an array?
+        var pType = parameterInfo.ParameterType;
+        if (parameterInfo.ParameterType.IsArray)
+        {
+            pType = parameterInfo.ParameterType.GetElementType();
+        }
+
+        // is it attributed as an enum?
+        string? enumAttributeValue = parameterInfo.GetCustomAttribute<Attributes.YarnEnumParameterAttribute>()?.Name;
+
+        // is it attributed as a node?
+        var nodeAttributeType = typeof(Attributes.YarnNodeParameterAttribute);
+        var isNodeAttributed = parameterInfo.GetCustomAttribute(nodeAttributeType) != null;
+
+        // and finally does it have a default value?
+        string? defaultDisplay = parameterInfo.DefaultValue?.ToString();
+
+        Type[] basics = new Type[]
+        {
+            typeof(bool),
+            typeof(sbyte),
+            typeof(byte),
+            typeof(short),
+            typeof(ushort),
+            typeof(int),
+            typeof(uint),
+            typeof(long),
+            typeof(ulong),
+            typeof(decimal),
+            typeof(float),
+            typeof(double),
+            typeof(string),
+        };
+        for (int i = 0; i < basics.Length; i++)
+        {
+            var basic = basics[i];
+            if (basic != pType)
             {
-                // The instance method's declaring type is not a Node,
-                // which means we won't be able to look up a target.
-                throw new ArgumentException(
-                    $"Cannot register method {GetFullMethodName(method)} as a command: instance methods must declared on {nameof(Node)} classes.");
+                continue;
+            }
+
+            return new BasicParameter(parameterInfo.Name, basics[i].ToSpecialType(), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
+        }
+
+        if (pType == typeof(System.Threading.CancellationToken) || pType == typeof(LineCancellationToken))
+        {
+            return new TokenParameter(parameterInfo.Name, pType == typeof(LineCancellationToken), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
+        }
+        else if (typeof(GameObject).IsAssignableFrom(pType))
+        {
+            return new GameObjectParameter(parameterInfo.Name, pType.ToNamedType(), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
+        }
+        else if (typeof(Component).IsAssignableFrom(pType))
+        {
+            return new ComponentParameter(parameterInfo.Name, pType.ToNamedType(), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
+        }
+        else if (pType.IsEnum && pType.IsDefined(typeof(Attributes.YarnGeneratedEnumAttribute), false))
+        {
+            // so now we know we are an enum and flagged as a yarn generated enum
+            // which means we can now trust the source gen to have written the requisite code to let us interface with this
+            // but I am unsure if I can do dynamic calls like this...
+            var attribute = pType.GetCustomAttribute<Attributes.YarnGeneratedEnumAttribute>();
+            if (attribute == null)
+            {
+                return new UnknownParameter(parameterInfo.Name, pType.ToNamedType(), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, null);
+            }
+            return new EnumParameter(parameterInfo.Name, pType.Name, attribute.backing, parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
+        }
+
+        return new UnknownParameter(parameterInfo.Name, pType.ToNamedType(), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
+    }
+
+    /// <summary>
+    /// Bundles up the action and it's delegate (however this was collected) into one type for convenience.
+    /// Yarn Spinner itself thinks in terms of the <see cref="Yarn.Shared.Action"/> but when it comes time to actually invoke the action this type holds the necessary info to run the delegate.
+    /// </summary>
+    internal class RuntimeAction
+    {
+        internal RuntimeAction(string name, Delegate @delegate, ActionType actionType)
+        {
+            // we make an action from the method info
+            // and it's possible we can make a valid action but one we can't invoke
+            // so we validate it and if it fails validation we then wipe it
+            var action = Actions.ActionFromMethodInfo(@delegate.Method, name, actionType);
+            if (action is not InvalidAction)
+            {
+                if (!Shared.Action.TryValidateAction(action, Array.Empty<Shared.YarnConverter>(), null, false))
+                {
+                    GD.PushError("failed command validation");
+                    action = new InvalidAction(action.Name, actionType);
+                }
+            }
+
+            Name = name;
+            Method = @delegate.Method;
+            Action = action;
+            // delegates have a target which is needed for all non-instance non-static commands
+            // aka locals and lambdas which are implictly capturing this
+            // so we scoop up the target and keep it around for later when it comes time to invoke the method
+            Target = @delegate.Target;
+        }
+
+        internal RuntimeAction(string name, MethodInfo method, ActionType actionType)
+        {
+            // we make an action from the method info
+            // and it's possible we can make a valid action but one we can't invoke
+            // so we validate it and if it fails validation we then wipe it
+            var action = Actions.ActionFromMethodInfo(method, name, actionType);
+            if (action is not InvalidAction)
+            {
+                if (!Shared.Action.TryValidateAction(action, Array.Empty<Shared.YarnConverter>(), null, false))
+                {
+                    action = new InvalidAction(action.Name, actionType);
+                }
             }
 
             Name = name;
             Method = method;
-            Target = null;
-
-            Converters = CreateConverters(method);
+            Action = action;
         }
 
-        public string Name { get; set; }
-        public MethodInfo Method { get; set; }
+        internal string Name { get; set; }
+        internal MethodInfo Method { get; set; }
+        private Yarn.Shared.Action Action;
         private object? Target { get; set; }
 
-        public Type DeclaringType => Method.DeclaringType!;
-        public Type ReturnType => Method.ReturnType;
-        public bool IsStatic => Method.IsStatic;
-
-        public readonly Converter[] Converters;
-
-        /// <summary>
-        /// Gets a value indicating that this command finds a target to
-        /// invoke its method on by name, each time it is invoked.
-        /// </summary>
-        private bool DynamicallyFindsTarget { get; }
-
-        public CommandType Type
+        private static bool TryConvertParameter(Parameter parameter, IConvertible input, Type type, out object? value)
         {
-            get
+            // we know how to handle game objects, components, and basic parameters
+            // for everything else we ask the collection of converters that the invoker has lying around and hope one of those can handle it
+            if (parameter is GameObjectParameter)
             {
-                Type returnType = ReturnType;
-
-                if (typeof(void).IsAssignableFrom(returnType))
-                {
-                    return CommandType.IsVoid;
-                }
-
-
-                if (typeof(Task).IsAssignableFrom(returnType))
-                {
-                    return CommandType.ReturnsTask;
-                }
-
-                return CommandType.Invalid;
+                value = DialogueRunner.FindChild(input.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                return value != null;
             }
-        }
-
-        public enum CommandType
-        {
-            /// <summary>
-            /// The method returns <see cref="void"/>.
-            /// </summary>
-            IsVoid,
-
-            /// <summary>
-            /// The method returns a <see cref="Task"/> object.
-            /// </summary>
-            /// <remarks>
-            ReturnsTask,
-
-            /// <summary>
-            /// The method is not a valid command (that is, it does not
-            /// return <see cref="void"/>, <see cref="Coroutine"/>, or <see
-            /// cref="IEnumerator"/>.)
-            /// </summary>
-            Invalid,
-        }
-
-        /// <summary>
-        /// Attempt to parse the arguments with cached converters.
-        /// </summary>
-        public CommandDispatchResult.ParameterParseStatusType TryParseArgs(string[] args, out object?[]? result,
-            out string? message)
-        {
-            var parameters = Method.GetParameters();
-
-            var lastParameterIsArray = parameters.Length > 0 && parameters[parameters.Length - 1].ParameterType.IsArray;
-
-            var (min, max) = ParameterCount;
-
-            int argumentCount = args.Length;
-            if (argumentCount < min || (argumentCount > max && !lastParameterIsArray))
+            else if (parameter is ComponentParameter cp)
             {
-                // Wrong number of arguments.
-                string requirementDescription;
-                if (min == 0)
+                var targetNode = DialogueRunner.FindChild((input.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                if (targetNode == null)
                 {
-                    requirementDescription =
-                        $"at most {max} {DiagnosticUtility.EnglishPluraliseNounCount(max, "parameter")}";
+                    value = null;
+                    return false;
                 }
-                else if (min != max)
-                {
-                    requirementDescription =
-                        $"between {min} and {max} {DiagnosticUtility.EnglishPluraliseNounCount(max, "parameter")}";
-                }
-                else
-                {
-                    requirementDescription = $"{min} {DiagnosticUtility.EnglishPluraliseNounCount(max, "parameter")}";
-                }
-
-                message =
-                    $"{Name} requires {requirementDescription}, but {argumentCount} {DiagnosticUtility.EnglishPluraliseWasVerb(argumentCount)} provided.";
-                result = default;
-                return CommandDispatchResult.ParameterParseStatusType.InvalidParameterCount;
+                value = targetNode.GetComponentInChildren(type);
+                return value != null;
             }
-
-            var finalArgs = new object?[parameters.Length];
-
-            var argsQueue = new Queue(args);
-
-            var paramsArgs = new List<object>();
-
-            for (int i = 0; i < argumentCount; i++)
+            else if (parameter is BasicParameter bp)
             {
-                var parameterIsArray = parameters[i].ParameterType.IsArray;
-
-                string arg = args[i];
-                Converter converter = Converters[i];
-
-                if (parameterIsArray)
+                switch (bp.SpecialType)
                 {
-                    if (i < parameters.Length - 1)
+                    case YarnSpecialType.String:
+                        value = input.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+
+                    case YarnSpecialType.Boolean:
+                        value = input.ToBoolean(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+
+                    case YarnSpecialType.Byte:
                     {
-                        // The parameter is an array, but it isn't the last
-                        // parameter. That's not allowed.
-                        message =
-                            $"Parameter {i} ({parameters[i].Name}): is an array, but is not the last parameter of {parameters[i].Member.Name}.";
-                        result = default;
-                        return CommandDispatchResult.ParameterParseStatusType.InvalidParameterType;
+                        value = input.ToByte(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                    case YarnSpecialType.Decimal:
+                    {
+                        value = input.ToDecimal(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                    case YarnSpecialType.Double:
+                    {
+                        value = input.ToDouble(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+                    }    
+                    case YarnSpecialType.Int16:
+                    {
+                        value = input.ToInt16(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                    case YarnSpecialType.Int32:
+                    {
+                        value = input.ToInt32(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                    case YarnSpecialType.Int64:
+                    {
+                        value = input.ToInt64(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                    case YarnSpecialType.SByte:
+                    {
+                        value = input.ToSByte(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                    case YarnSpecialType.Single:
+                    {
+                        value = input.ToSingle(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                    case YarnSpecialType.UInt16:
+                    {
+                        value = input.ToUInt16(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                    case YarnSpecialType.UInt32:
+                    {
+                        value = input.ToUInt32(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                    case YarnSpecialType.UInt64:
+                    {
+                        value = input.ToUInt64(System.Globalization.CultureInfo.InvariantCulture);
+                        return true;
+                    }
+                        
+                    default:
+                        value = null;
+                        return false;
+                }
+            }
+            // if any of the runtime converters say they can handle it then we will let them take the wheel
+            else if (ActionInvoker.TryRuntimeConvert(input, type, out value))
+            {
+                return true;
+            }
+            else
+            {
+                value = null;
+                return false;
+            }
+        }
+
+        private static bool TryConvertParameter(Parameter parameter, string input, Type type, out object? value)
+        {
+            // we know how to handle game objects, components, and basic parameters
+            // for everything else we ask the collection of converters that the invoker has lying around and hope one of those can handle it
+            if (parameter is GameObjectParameter)
+            {
+                value = DialogueRunner.FindChild(input);
+                return value != null;
+            }
+            else if (parameter is ComponentParameter cp)
+            {
+                var go = DialogueRunner.FindChild(input);
+                if (go == null)
+                {
+                    value = null;
+                    return false;
+                }
+                value = go.GetComponentInChildren(type);
+                return value != null;
+            }
+            else if (parameter is BasicParameter bp)
+            {
+                switch (bp.SpecialType)
+                {
+                    case YarnSpecialType.String:
+                        value = input;
+                        return true;
+
+                    case YarnSpecialType.Boolean:
+                        value = input == parameter.Name || input.ToLowerInvariant() == "true"; // should this be a case insenstive check?
+                        return true;
+
+                    case YarnSpecialType.Byte:
+                    {
+                        var result = byte.TryParse(input, out var converted);
+                        value = converted;
+                        return result;
+                    }
+                    case YarnSpecialType.Decimal:
+                    {
+                        var result = decimal.TryParse(input, out var converted);
+                        value = converted;
+                        return result;
+                    }
+                    case YarnSpecialType.Double:
+                    {
+                        var result = double.TryParse(input, out var converted);
+                        value = converted;
+                        return result;
+                    }    
+                    case YarnSpecialType.Int16:
+                    {
+                        var result = short.TryParse(input, out var converted);
+                        value = converted;
+                        return result;
+                    }
+                    case YarnSpecialType.Int32:
+                    {
+                        var result = int.TryParse(input, out var converted);
+                        value = converted;
+                        return result;
+                    }
+                    case YarnSpecialType.Int64:
+                    {
+                        var result = long.TryParse(input, out var converted);
+                        value = converted;
+                        return result;
+                    }
+                    case YarnSpecialType.SByte:
+                    {
+                        var result = sbyte.TryParse(input, out var converted);
+                        value = converted;
+                        return result;
+                    }
+                    case YarnSpecialType.Single:
+                    {
+                        var result = float.TryParse(input, out var converted);
+                        value = converted;
+                        return result;
+                    }
+                    case YarnSpecialType.UInt16:
+                    {
+                        var result = ushort.TryParse(input, out var converted);
+                        value = converted;
+                        return result;
+                    }
+                    case YarnSpecialType.UInt32:
+                    {
+                        var result = uint.TryParse(input, out var converted);
+                        value = converted;
+                        return result;
+                    }
+                    case YarnSpecialType.UInt64:
+                    {
+                        var result = ulong.TryParse(input, out var converted);
+                        value = converted;
+                        return result;
+                    }
+                        
+                    default:
+                        value = null;
+                        return false;
+                }
+            }
+            // if any of the runtime converters say they can handle it then we will let them take the wheel
+            else if (ActionInvoker.TryRuntimeConvert(input, type, out value))
+            {
+                return true;
+            }
+            else
+            {
+                value = null;
+                return false;
+            }
+        }
+
+        internal IDispatchResult Invoke(IConvertible[] parameters, System.Threading.CancellationToken token)
+        {
+            if (Action is InvalidAction)
+            {
+                return new ActionDispatchFailed(StatusType.ActionUnknown);
+            }
+
+            if (Action.Type != ActionType.Function)
+            {
+                return new ActionDispatchFailed(StatusType.ActionUnknown);
+            }
+
+            var (min, max) = Action.NumberOfParameters;
+            if (parameters.Length < min || parameters.Length > max)
+            {
+                return new ActionDispatchFailed(StatusType.InvalidParameterCount);
+            }
+
+            // if we are an instance function we need to lop off the first parameter
+            ArraySegment<IConvertible> paramSlice;
+            if (Action.IsInstance)
+            {
+                paramSlice = new ArraySegment<IConvertible>(parameters, 1, parameters.Length - 1);
+            }
+            else
+            {
+                // if we are a static, local, or lambda we only drop the first parameter
+                // which is the name of the command itself
+                paramSlice = new ArraySegment<IConvertible>(parameters);
+            }
+
+            object?[] resolvedParams = new object[Action.Parameters.Length];
+            var parameterInfos = Method.GetParameters();
+
+            for (int i = 0; i < Action.Parameters.Length; i++)
+            {
+                var p = Action.Parameters[i];
+
+                if (p is TokenParameter tp)
+                {
+                    resolvedParams[i] = token;
+                    continue;
+                }
+
+                var pType = parameterInfos[i].ParameterType;
+                    
+                // if we are an array we eat all the remaining values
+                if (p.IsArray)
+                {
+                    // need to get the element type out of the array
+                    pType = parameterInfos[i].ParameterType.GetElementType();
+
+                    var remainingParameters = paramSlice.Count - i;
+                    // if we have no parameters left in the invocation we don't need to bother doing anythign
+                    // we can just make the empty array and put that in
+                    if (remainingParameters < 1)
+                    {
+                        resolvedParams[i] = Array.CreateInstance(pType, 0);
+                        continue;
                     }
 
-                    // Consume all remaining arguments, passing them through
-                    // the final converter, and produce an array from the
-                    // results. This array will be the final parameter to
-                    // the method.
-                    var parameterArrayElementType = parameters[i].ParameterType.GetElementType();
-                    var paramIndex = i;
-                    // var paramsArray = new List<object?>();
-                    var paramsArray = Array.CreateInstance(parameterArrayElementType!, argumentCount - i);
-                    while (i < argumentCount)
+                    var array = Array.CreateInstance(pType, remainingParameters);
+                    for (int j = 0; j < remainingParameters; j++)
                     {
-                        arg = args[i];
-                        if (converter == null)
+                        if (TryConvertParameter(p, paramSlice[i + j], pType, out var value))
                         {
-                            paramsArray.SetValue(arg, i);
+                            array.SetValue(value, j);
                         }
                         else
                         {
-                            try
-                            {
-                                paramsArray.SetValue(converter.Invoke(arg, i), i - paramIndex);
-                            }
-                            catch (Exception e)
-                            {
-                                message =
-                                    $"Can't convert parameter {i} to {parameterArrayElementType!.Name}: {e.Message}";
-                                result = default;
-                                return CommandDispatchResult.ParameterParseStatusType.InvalidParameterType;
-                            }
+                            GD.PushError($"Unable to determine a way to convert {paramSlice[i + j]} into a {pType.Name}.");
+                            return new ActionDispatchFailed(StatusType.InvalidParameter);
                         }
-
-                        i += 1;
                     }
-
-                    finalArgs[paramIndex] = paramsArray;
+                    resolvedParams[i] = array;
                 }
                 else
                 {
-                    // Consume a single argument
-                    if (converter == null)
+                    // because parameters can have default values if we encounter a parameter that we don't have a matching parameter value for we flag it as being defaulted
+                    // this would fail if there was a mix of default and tokens but because we require specific ordering we can trust earlier checks to have caught this
+                    if (i < paramSlice.Count)
                     {
-                        finalArgs[i] = arg;
+                        if (TryConvertParameter(p, paramSlice[i], pType, out var value))
+                        {
+                            resolvedParams[i] = value;
+                        }
+                        else
+                        {
+                            GD.PushError($"Unable to determine a way to convert {paramSlice[i]} into a {pType.Name}.");
+                            return new ActionDispatchFailed(StatusType.InvalidParameter);
+                        }
                     }
                     else
                     {
-                        try
-                        {
-                            finalArgs[i] = converter.Invoke(arg, i);
-                        }
-                        catch (Exception e)
-                        {
-                            message = $"Can't convert parameter {i} to {parameters[i].ParameterType.Name}: {e.Message}";
-                            result = default;
-                            return CommandDispatchResult.ParameterParseStatusType.InvalidParameterType;
-                        }
+                        resolvedParams[i] = System.Type.Missing;
                     }
                 }
             }
 
-            for (int i = argumentCount; i < finalArgs.Length; i++)
+            object returnValue;
+            if (Action.IsInstance)
             {
-                var parameter = parameters[i];
-                if (parameter.IsOptional)
+                // we are an instance method
+                // which means we need a target and there are two possible target types
+                // either we are a component or we are converted type
+                // we check for the converted type first just in case it has a custom converter on a type that is also a mono behaviour
+                var targetName = parameters[0].ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+                if (ActionInvoker.TryRuntimeConvert(targetName, Method.DeclaringType, out object? target))
                 {
-                    // If this parameter is optional, provide the Missing
-                    // type.
-                    finalArgs[i] = System.Type.Missing;
+                    returnValue = this.Method.Invoke(target, resolvedParams);
                 }
-                else if (parameter.GetCustomAttribute<ParamArrayAttribute>() != null)
+                else if (typeof(Godot.Node).IsAssignableFrom(Method.DeclaringType))
                 {
-                    // If the parameter is a params array, provide an empty
-                    // array of the appropriate type.
-                    finalArgs[i] = Array.CreateInstance(parameter.ParameterType.GetElementType()!, 0);
+                    var go = DialogueRunner.FindChild(targetName);
+                    if (go == null)
+                    {
+                        return new ActionDispatchFailed(StatusType.NoTargetFound);
+                    }
+                    target = go.GetComponentInChildren(Method.DeclaringType);
+                    if (target == null)
+                    {
+                        return new ActionDispatchFailed(StatusType.NoTargetFound);
+                    }
+                    returnValue = this.Method.Invoke(target, resolvedParams);
                 }
                 else
                 {
-                    throw new InvalidOperationException(
-                        $"Can't provide a default value for parameter {parameter.Name}");
+                    return new ActionDispatchFailed(StatusType.NoTargetFound);
                 }
             }
-
-            result = finalArgs;
-            message = default;
-            return CommandDispatchResult.ParameterParseStatusType.Succeeded;
-        }
-
-        private (int Min, int Max) ParameterCount
-        {
-            get
-            {
-                var parameters = Method.GetParameters();
-                int optional = 0;
-                bool lastCommandIsParams = false;
-                foreach (var parameter in parameters)
-                {
-                    if (parameter.IsOptional)
-                    {
-                        optional += 1;
-                    }
-
-                    if (parameter.ParameterType.IsArray && parameter.GetCustomAttribute<ParamArrayAttribute>() != null)
-                    {
-                        // If the parameter is a params array, then:
-                        // 1. It's 'optional' in that you can pass in no
-                        //    values (so, for our purposes, the minimum
-                        //    number of parameters you need to pass is not
-                        //    changed)
-                        // 2. The maximum number of parameters you can pass
-                        //    is now effectively unbounded.
-                        lastCommandIsParams = true;
-                        optional += 1;
-                    }
-                }
-
-                int min = parameters.Length - optional;
-                int max = parameters.Length;
-                if (lastCommandIsParams)
-                {
-                    max = int.MaxValue;
-                }
-
-                return (min, max);
-            }
-        }
-
-        internal CommandDispatchResult Invoke(Node dispatcher, List<string> parameters)
-        {
-            object? target;
-
-            if (DynamicallyFindsTarget)
-            {
-                // We need to find a target to call this method on.
-
-                if (parameters.Count == 0)
-                {
-                    // We need at least one parameter, which is the
-                    // component to look for
-                    return new CommandDispatchResult(CommandDispatchResult.StatusType.InvalidParameterCount,
-                        YarnTask.CompletedTask)
-                    {
-                        Message = $"{Name} needs a target, but none was specified",
-                    };
-                }
-
-                // First parameter is the name of a game object that has the
-                // component we're trying to call.
-
-                var gameObjectName = parameters[0];
-
-                parameters.RemoveAt(0);
-
-                var gameObject = gameObjectName.Contains('/')
-                    ? DialogueRunner.FindNodeByPath(gameObjectName)
-                    : DialogueRunner.FindChild(gameObjectName);
-
-                if (gameObject == null)
-                {
-                    // We couldn't find a target with this name.
-                    return new CommandDispatchResult(CommandDispatchResult.StatusType.TargetMissingComponent)
-                    {
-                        Message = $"No game object named \"{gameObjectName}\" exists",
-                    };
-                }
-
-                // We've found a target.  Does it have a descendent that's
-                // the right type of object to call the method on?
-                var targetComponent = gameObject.GetType().IsAssignableTo(DeclaringType)
-                    ? gameObject
-                    : FindTypedNodeInChildren(gameObject, DeclaringType);
-
-                if (!GodotObject.IsInstanceValid(targetComponent))
-                {
-                    var objectErrorDisplayName =
-                        $"{gameObject.GetTree().Root.GetPathTo(gameObject)} (gameObject.GetType().Name)";
-
-                    return new CommandDispatchResult(CommandDispatchResult.StatusType.TargetMissingComponent)
-                    {
-                        Message =
-                            $"{Name} can't be called on {objectErrorDisplayName}, because it doesn't have a {DeclaringType.Name}",
-                    };
-                }
-
-                target = targetComponent;
-            }
-            else if (Method.IsStatic)
-            {
-                // The method is static; it therefore doesn't need a target.
-                target = null;
-            }
-
-            else if (Target != null)
-            {
-                // The method is an instance method, so use the target we've
-                // stored.
-                target = Target;
-            }
-
             else
             {
-                // We don't know what to call this method on.
-                throw new InvalidOperationException(
-                    $"Internal error: {nameof(CommandRegistration)} \"{Name}\" has no {nameof(Target)}, but method is not static and ${DynamicallyFindsTarget} is false");
+                // it's static so I don't need a target
+                // I can just call it
+                returnValue = this.Method.Invoke(this.Target, resolvedParams);
             }
 
-            var parseArgsStatus =
-                TryParseArgs(parameters.ToArray(), out var finalParameters, out var errorMessage);
-            if (parseArgsStatus != CommandDispatchResult.ParameterParseStatusType.Succeeded)
+            return ProcessFunctionReturn(returnValue);
+        }
+
+        internal IDispatchResult Invoke(string[] parameters, LineCancellationToken token, Godot.Node dispatcher)
+        {
+            if (Action is InvalidAction)
             {
-                var status = parseArgsStatus switch
-                {
-                    CommandDispatchResult.ParameterParseStatusType.Succeeded => CommandDispatchResult.StatusType
-                        .Succeeded,
-                    CommandDispatchResult.ParameterParseStatusType.InvalidParameterType => CommandDispatchResult
-                        .StatusType.InvalidParameter,
-                    CommandDispatchResult.ParameterParseStatusType.InvalidParameterCount => CommandDispatchResult
-                        .StatusType.InvalidParameterCount,
-                    _ => throw new InvalidOperationException("Internal error: invalid parameter parse result " +
-                                                             parseArgsStatus),
-                };
-
-                return new CommandDispatchResult(status)
-                {
-                    Message = errorMessage,
-                };
+                return new ActionDispatchFailed(StatusType.ActionUnknown);
             }
 
-            var returnValue = Method.Invoke(target, finalParameters);
-            if (returnValue is Task task)
+            if (Action.Type != ActionType.Command)
+            {
+                return new ActionDispatchFailed(StatusType.ActionUnknown);
+            }
+
+            var (min, max) = Action.NumberOfParameters;
+            if (parameters.Length < min || parameters.Length > max)
+            {
+                return new ActionDispatchFailed(StatusType.InvalidParameterCount);
+            }
+
+            // I think this is all I need to do to get the right number of parameters
+            // we want a slice of all parameters but the first one
+
+            // if we are an instance command we need to lop off the first two parameters
+            // one for the name of the command
+            // and one for the instance
+            ArraySegment<string> paramSlice;
+            if (Action.IsInstance)
+            {
+                paramSlice = new ArraySegment<string>(parameters, 2, parameters.Length - 2);
+            }
+            else
+            {
+                // if we are a static, local, or lambda we only drop the first parameter
+                // which is the name of the command itself
+                paramSlice = new ArraySegment<string>(parameters, 1, parameters.Length - 1);
+            }
+                
+            object?[] resolvedParams = new object[Action.Parameters.Length];
+            var parameterInfos = Method.GetParameters();
+
+            for (int i = 0; i < Action.Parameters.Length; i++)
+            {
+                var p = Action.Parameters[i];
+
+                if (p is TokenParameter tp)
+                {
+                    if (tp.IsYarnToken)
+                    {
+                        resolvedParams[i] = token;
+                    }
+                    else
+                    {
+                        resolvedParams[i] = token.HurryUpToken;
+                    }
+                    continue;
+                }
+
+                var pType = parameterInfos[i].ParameterType;
+                    
+                // if we are an array we eat all the remaining values
+                if (p.IsArray)
+                {
+                    // need to get the element type out of the array
+                    pType = parameterInfos[i].ParameterType.GetElementType();
+
+                    var remainingParameters = paramSlice.Count - i;
+                    // if we have no parameters left in the invocation we don't need to bother doing anythign
+                    // we can just make the empty array and put that in
+                    if (remainingParameters < 1)
+                    {
+                        resolvedParams[i] = Array.CreateInstance(pType, 0);
+                        continue;
+                    }
+
+                    var array = Array.CreateInstance(pType, remainingParameters);
+                    for (int j = 0; j < remainingParameters; j++)
+                    {
+                        if (TryConvertParameter(p, paramSlice[i + j], pType, out var value))
+                        {
+                            array.SetValue(value, j);
+                        }
+                        else
+                        {
+                            GD.PushError($"Unable to determine a way to convert {paramSlice[i + j]} into a {pType.Name}.");
+                            return new ActionDispatchFailed(StatusType.InvalidParameter);
+                        }
+                    }
+                    resolvedParams[i] = array;
+                }
+                else
+                {
+                    // because parameters can have default values if we encounter a parameter that we don't have a matching parameter value for we flag it as being defaulted
+                    // this would fail if there was a mix of default and tokens but because we require specific ordering we can trust earlier checks to have caught this
+                    if (i < paramSlice.Count)
+                    {
+                        if (TryConvertParameter(p, paramSlice[i], pType, out var value))
+                        {
+                            resolvedParams[i] = value;
+                        }
+                        else
+                        {
+                            GD.PushError($"Unable to determine a way to convert {paramSlice[i]} into a {pType.Name}.");
+                            return new ActionDispatchFailed(StatusType.InvalidParameter);
+                        }
+                    }
+                    else
+                    {
+                        resolvedParams[i] = System.Type.Missing;
+                    }
+                }
+            }
+
+            object returnValue;
+            if (Action.IsInstance)
+            {
+                // we are an instance method
+                // which means we need a target and there are two possible target types
+                // either we are a component or we are converted type
+                // we check for the converted type first just in case it has a custom converter on a type that is also a mono behaviour
+                var targetName = parameters[1].ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+                if (ActionInvoker.TryRuntimeConvert(targetName, Method.DeclaringType, out object? target))
+                {
+                    returnValue = this.Method.Invoke(target, resolvedParams);
+                }
+                else if (typeof(UnityEngine.Component).IsAssignableFrom(Method.DeclaringType))
+                {
+                    var go = DialogueRunner.FindChild(targetName);
+                    if (go == null)
+                    {
+                        return new ActionDispatchFailed(StatusType.NoTargetFound);
+                    }
+                    target = go.GetComponentInChildren(Method.DeclaringType);
+                    if (target == null)
+                    {
+                        return new ActionDispatchFailed(StatusType.NoTargetFound);
+                    }
+                    returnValue = this.Method.Invoke(target, resolvedParams);
+                }
+                else
+                {
+                    return new ActionDispatchFailed(StatusType.NoTargetFound);
+                }
+            }
+            else
+            {
+                // it's static so I don't need a target
+                // I can just call it
+                returnValue = this.Method.Invoke(this.Target, resolvedParams);
+            }
+
+            return ProcessCommandReturn(returnValue, dispatcher);
+        }
+
+        private static IDispatchResult ProcessFunctionReturn(object? returnValue)
+        {
+            if (returnValue is null)
+            {
+                return new ActionDispatchFailed(StatusType.InvalidReturn);
+            }
+
+            // the cases here are generated from Runtime/Commands/taskgyb.py
+            return returnValue switch
+            {
+                // are we a synchronous function, ie we already have the final value ready to be pushed into the vm
+                int st => new FunctionDispatchSucceededSynchronously(st),
+                float st => new FunctionDispatchSucceededSynchronously(st),
+                double st => new FunctionDispatchSucceededSynchronously(st),
+                sbyte st => new FunctionDispatchSucceededSynchronously(st),
+                byte st => new FunctionDispatchSucceededSynchronously(st),
+                short st => new FunctionDispatchSucceededSynchronously(st),
+                ushort st => new FunctionDispatchSucceededSynchronously(st),
+                uint st => new FunctionDispatchSucceededSynchronously(st),
+                long st => new FunctionDispatchSucceededSynchronously(st),
+                ulong st => new FunctionDispatchSucceededSynchronously(st),
+                decimal st => new FunctionDispatchSucceededSynchronously(st),
+                string st => new FunctionDispatchSucceededSynchronously(st),
+                bool st => new FunctionDispatchSucceededSynchronously(st),
+
+                // are we any of the myriad tasks?
+                System.Threading.Tasks.Task<int> at => new FunctionDispatchSucceededAsynchronously<int>(at),
+                System.Threading.Tasks.Task<float> at => new FunctionDispatchSucceededAsynchronously<float>(at),
+                System.Threading.Tasks.Task<double> at => new FunctionDispatchSucceededAsynchronously<double>(at),
+                System.Threading.Tasks.Task<sbyte> at => new FunctionDispatchSucceededAsynchronously<sbyte>(at),
+                System.Threading.Tasks.Task<byte> at => new FunctionDispatchSucceededAsynchronously<byte>(at),
+                System.Threading.Tasks.Task<short> at => new FunctionDispatchSucceededAsynchronously<short>(at),
+                System.Threading.Tasks.Task<ushort> at => new FunctionDispatchSucceededAsynchronously<ushort>(at),
+                System.Threading.Tasks.Task<uint> at => new FunctionDispatchSucceededAsynchronously<uint>(at),
+                System.Threading.Tasks.Task<long> at => new FunctionDispatchSucceededAsynchronously<long>(at),
+                System.Threading.Tasks.Task<ulong> at => new FunctionDispatchSucceededAsynchronously<ulong>(at),
+                System.Threading.Tasks.Task<decimal> at => new FunctionDispatchSucceededAsynchronously<decimal>(at),
+                System.Threading.Tasks.Task<string> at => new FunctionDispatchSucceededAsynchronously<string>(at),
+                System.Threading.Tasks.Task<bool> at => new FunctionDispatchSucceededAsynchronously<bool>(at),
+                
+                YarnTask<int> at => new FunctionDispatchSucceededAsynchronously<int>(at),
+                YarnTask<float> at => new FunctionDispatchSucceededAsynchronously<float>(at),
+                YarnTask<double> at => new FunctionDispatchSucceededAsynchronously<double>(at),
+                YarnTask<sbyte> at => new FunctionDispatchSucceededAsynchronously<sbyte>(at),
+                YarnTask<byte> at => new FunctionDispatchSucceededAsynchronously<byte>(at),
+                YarnTask<short> at => new FunctionDispatchSucceededAsynchronously<short>(at),
+                YarnTask<ushort> at => new FunctionDispatchSucceededAsynchronously<ushort>(at),
+                YarnTask<uint> at => new FunctionDispatchSucceededAsynchronously<uint>(at),
+                YarnTask<long> at => new FunctionDispatchSucceededAsynchronously<long>(at),
+                YarnTask<ulong> at => new FunctionDispatchSucceededAsynchronously<ulong>(at),
+                YarnTask<decimal> at => new FunctionDispatchSucceededAsynchronously<decimal>(at),
+                YarnTask<string> at => new FunctionDispatchSucceededAsynchronously<string>(at),
+                YarnTask<bool> at => new FunctionDispatchSucceededAsynchronously<bool>(at),
+
+                _ => new ActionDispatchFailed(StatusType.InvalidReturn),
+            };
+        }
+
+        private static IDispatchResult ProcessCommandReturn(object? returnValue, Node dispatcher)
+        {
+            if (returnValue is YarnTask yarnTask)
+            {
+                return new CommandDispatchSucceededAsynchronously(yarnTask);
+            }
+            else if (returnValue is System.Threading.Tasks.Task task)
             {
                 // The method returned a task. Convert it to a YarnTask.
-                return new CommandDispatchResult(
-                    CommandDispatchResult.StatusType.Succeeded,
-                    task
-                );
+                return new CommandDispatchSucceededAsynchronously(task);
             }
-
-            // The method returned no value.
-            return new CommandDispatchResult(CommandDispatchResult.StatusType.Succeeded);
-        }
-
-        public string UsageString
-        {
-            get
+            else
             {
-                var components = new List<string>();
-
-                components.Add(Name);
-
-                if (DynamicallyFindsTarget)
-                {
-                    var declaringTypeName = DeclaringType.Name;
-                    components.Add($"target <i>({declaringTypeName})</i>");
-                }
-
-                foreach (var parameter in Method.GetParameters())
-                {
-                    var type = parameter.ParameterType;
-                    string? typeName;
-
-                    if (TypeFriendlyNames.TryGetValue(type, out typeName) == false)
-                    {
-                        typeName = type.Name;
-                    }
-
-                    string displayName = $"{parameter.Name} <i>({typeName})</i>";
-
-                    if (parameter.IsOptional)
-                    {
-                        displayName = $"[{displayName} = {parameter.DefaultValue}]";
-                    }
-
-                    components.Add(displayName);
-                }
-
-                return string.Join(" ", components);
+                // The method returned no value.
+                return new CommandDispatchSucceededSynchronously();
             }
         }
-
-        readonly Dictionary<Type, string> TypeFriendlyNames = new Dictionary<Type, string>
-        {
-            { typeof(int), "number" },
-            { typeof(float), "number" },
-            { typeof(double), "number" },
-            { typeof(Decimal), "number" },
-            { typeof(string), "string" },
-            { typeof(bool), "bool" },
-        };
     }
 
-    private Dictionary<string, CommandRegistration> _commands = new Dictionary<string, CommandRegistration>();
+    private Dictionary<string, RuntimeAction> _commands = new Dictionary<string, RuntimeAction>();
+    private Dictionary<string, RuntimeAction> _functions = new Dictionary<string, RuntimeAction>();
 
-    public Library Library { get; }
-    public IActionRegistration ActionRegistrar { get; }
-
-    public IEnumerable<ICommand> Commands => _commands.Values;
-
-    public Actions(IActionRegistration actionRegistrar, Library library)
-    {
-        Library = library;
-        ActionRegistrar = actionRegistrar;
-    }
-
-    private static string GetFullMethodName(MethodInfo method)
-    {
-        return $"{method.DeclaringType?.FullName}.{method.Name}";
-    }
-
-    public void RegisterActions()
-    {
-        foreach (var registrationFunction in ActionRegistrationMethods)
-        {
-            registrationFunction.Invoke(ActionRegistrar, RegistrationType.Runtime);
-        }
-    }
-
+    /// <inheritdoc />
     public void AddCommandHandler(string commandName, Delegate handler)
     {
         if (commandName.Contains(' '))
         {
-            GD.PushError(
-                $"Failed to register command {commandName}: command names are not allowed to contain spaces.");
+            GD.PushError($"Failed to register command {commandName}: command names are not allowed to contain spaces.");
             return;
         }
 
         if (_commands.ContainsKey(commandName))
         {
-            GD.PushError(
-                $"Failed to register command {commandName}: a command by this name has already been registered.");
+            GD.PushError($"Failed to register command {commandName}: a command by this name has already been registered.");
+            return;
         }
         else
         {
 #if YARN_SOURCE_GENERATION_DEBUG_LOGGING
             GD.Print($"Registering command {commandName}");
 #endif
-            _commands.Add(commandName, new CommandRegistration(commandName, handler));
+            _commands.Add(commandName, new RuntimeAction(commandName, handler, ActionType.Command));
         }
     }
 
+    /// <inheritdoc />
     public void AddFunction(string name, Delegate implementation)
     {
         if (name.Contains(' '))
@@ -554,65 +978,86 @@ public class Actions : ICommandDispatcher
             return;
         }
 
-        if (Library.FunctionExists(name))
+        if (_functions.ContainsKey(name))
         {
             GD.PushError($"Cannot add function {name}: one already exists");
             return;
         }
 #if YARN_SOURCE_GENERATION_DEBUG_LOGGING
-        GD.Print(
-            $"Registering command {name} from method {implementation.Method?.DeclaringType?.FullName}.{implementation?.Method?.Name}");
+        GD.Print($"Registering command {name} from method {implementation.Method.DeclaringType.FullName}.{implementation.Method.Name}");
 #endif
 
-        Library.RegisterFunction(name, implementation!);
+        _functions.Add(name, new RuntimeAction(name, implementation, ActionType.Function));
+    }
+    internal void AddFunction(string name, MethodInfo implementation)
+    {
+        if (name.Contains(' '))
+        {
+            GD.PushError($"Cannot add function {name}: function names are not allowed to contain spaces.");
+            return;
+        }
+
+        if (_functions.ContainsKey(name))
+        {
+            GD.PushError($"Cannot add function {name}: one already exists");
+            return;
+        }
+#if YARN_SOURCE_GENERATION_DEBUG_LOGGING
+        GD.Print($"Registering command {name} from method {implementation.DeclaringType.FullName}.{implementation.Name}");
+#endif
+
+        _functions.Add(name, new RuntimeAction(name, implementation, ActionType.Function));
     }
 
+    /// <inheritdoc />
     public void AddCommandHandler(string commandName, MethodInfo methodInfo)
     {
         if (commandName.Contains(' '))
         {
-            GD.PushError(
-                $"Failed to register command {commandName}: command names are not allowed to contain spaces.");
+            GD.PushError($"Failed to register command {commandName}: command names are not allowed to contain spaces.");
             return;
         }
 
         if (_commands.ContainsKey(commandName))
         {
-            GD.PushError(
-                $"Failed to register command {commandName}: a command by this name has already been registered.");
+            GD.PushError($"Failed to register command {commandName}: a command by this name has already been registered.");
+            return;
         }
         else
         {
-            _commands.Add(commandName, new CommandRegistration(commandName, methodInfo));
+            _commands.Add(commandName, new RuntimeAction(commandName, methodInfo, ActionType.Command));
         }
     }
-
+    /// <inheritdoc />
     public void RemoveCommandHandler(string commandName)
     {
         if (_commands.Remove(commandName) == false)
         {
-            GD.PushError(
-                $"Can't remove command {commandName}, because no command with this name is currently registered.");
+            GD.PushError($"Can't remove command {commandName}, because no command with this name is currently registered.");
         }
     }
 
+    /// <inheritdoc />
     public void RemoveFunction(string name)
     {
-        if (Library.FunctionExists(name) == false)
+        if (!_functions.ContainsKey(name))
         {
             GD.PushError($"Cannot remove function {name}: no function with that name exists in the library");
             return;
         }
-
-        Library.DeregisterFunction(name);
+        _functions.Remove(name);
     }
 
-    public void SetupForProject(YarnProject yarnProject)
+    internal bool CanInvoke(string functionName)
     {
-        // no-op
+        return _functions.ContainsKey(functionName);
+    }
+    internal bool CanDispatch(string commandName)
+    {
+        return _commands.ContainsKey(commandName);
     }
 
-    CommandDispatchResult ICommandDispatcher.DispatchCommand(string command, Node coroutineHost)
+    internal IDispatchResult DispatchCommand(string command, Godot.Node coroutineHost, LineCancellationToken token)
     {
         var commandPieces = new List<string>(DialogueRunner.SplitCommandText(command));
 
@@ -620,255 +1065,90 @@ public class Actions : ICommandDispatcher
         {
             // No text was found inside the command, so we won't be able to
             // find it.
-            return new CommandDispatchResult(CommandDispatchResult.StatusType.CommandUnknown, YarnTask.CompletedTask);
+            return new ActionDispatchFailed(StatusType.ActionUnknown);
         }
 
         if (_commands.TryGetValue(commandPieces[0], out var registration))
         {
-            // The first part of the command is the command name itself.
-            // Remove it to get the collection of parameters that were
-            // passed to the command.
-            commandPieces.RemoveAt(0);
-
-            return registration.Invoke(coroutineHost, commandPieces);
+            return registration.Invoke(commandPieces.ToArray(), token, coroutineHost);
         }
-
-        return new CommandDispatchResult(CommandDispatchResult.StatusType.CommandUnknown);
+        else
+        {
+            return new ActionDispatchFailed(StatusType.ActionUnknown);
+        }
     }
 
-    private static Converter[] CreateConverters(MethodInfo method)
+    internal async YarnTask<IConvertible> Invoke(string functionName, IConvertible[] parameters, System.Threading.CancellationToken token)
     {
-        ParameterInfo[] parameterInfos = method.GetParameters();
-
-        Converter[] result = new Converter[parameterInfos.Length];
-
-        int i = 0;
-
-        foreach (var parameterInfo in parameterInfos)
+        if (_functions.TryGetValue(functionName, out var function))
         {
-            if (parameterInfo.ParameterType.IsArray)
+            var result = function.Invoke(parameters, token);
+            if (result is ActionDispatchFailed)
             {
-                // Array parameters are permitted, but only if they're the
-                // last parameter
-                if (i != parameterInfos.Length - 1)
-                {
-                    throw new ArgumentException(
-                        $"Can't register method {method.Name}: Parameter {i + 1} ({parameterInfo.Name}): array parameters are required to be last.");
-                }
+                throw new ArgumentException($"Unable to dispatch the {functionName} function");
             }
 
-            result[i] = CreateConverter(parameterInfo, i);
-            i++;
-        }
-
-        return result;
-    }
-
-    private static Func<string, int, object?> CreateConverter(ParameterInfo parameter, int index)
-    {
-        var targetType = parameter.ParameterType;
-        string name = parameter.Name!;
-
-        if (targetType.IsArray)
-        {
-            // This parameter is a params array. Make a converter for that
-            // array's element type; at dispatch time, we'll repeatedly call
-            // it with the arguments found in the command.
-
-            var paramsArrayType = targetType.GetElementType();
-            var elementConverter = CreateConverterFunction(paramsArrayType!, name);
-            return elementConverter;
-        }
-
-        // This parameter is for a single value. Make a converter that
-        // receives a single string, 
-        return CreateConverterFunction(targetType, name);
-    }
-
-    private static Converter CreateConverterFunction(Type targetType, string parameterName)
-    {
-        // well, I mean...
-        if (targetType == typeof(string))
-        {
-            return (arg, i) => arg;
-        }
-
-        // find the Node with the handler
-        if (typeof(Node).IsAssignableFrom(targetType))
-        {
-            return (arg, i) =>
+            if (result is FunctionDispatchSucceededSynchronously fds)
             {
-                Node gameObject =
-                    arg.Contains('/') ? DialogueRunner.FindNodeByPath(arg) : DialogueRunner.FindChild(arg);
-                if (!GodotObject.IsInstanceValid(gameObject))
-                {
-                    return null;
-                }
-
-                return FindTypedNodeInChildren(gameObject, targetType);
-            };
-        }
-
-        // bools can take "true" or "false", or the parameter name.
-        if (typeof(bool).IsAssignableFrom(targetType))
-        {
-            return (arg, i) =>
-            {
-                // If the argument is the name of the parameter, interpret
-                // the argument as 'true'.
-                if (arg.Equals(parameterName, StringComparison.InvariantCultureIgnoreCase))
-                {
-                    return true;
-                }
-
-                // If the argument can be parsed as boolean true or false,
-                // return that result.
-                if (bool.TryParse(arg, out bool res))
-                {
-                    return res;
-                }
-
-                // We can't parse the argument.
-                throw new ArgumentException(
-                    $"Can't convert the given parameter at position {i + 1} (\"{arg}\") to parameter " +
-                    $"{parameterName} of type {typeof(bool).FullName}.");
-            };
-        }
-
-        // Fallback: try converting using IConvertible.
-        return (arg, i) =>
-        {
-            try
-            {
-                if (targetType == typeof(Variant))
-                {
-                    var nullableType = Nullable.GetUnderlyingType(arg.GetType());
-                    if (nullableType == null)
-                    {
-                        return Variant.From(arg);
-                    }
-
-                    // It's nullable, convert it to non-nullable for GDScript compatibility.
-                    return Variant.From(Convert.ChangeType(arg, nullableType));
-                }
-
-                return Convert.ChangeType(arg, targetType, CultureInfo.InvariantCulture);
-            }
-            catch (Exception e)
-            {
-                throw new ArgumentException(
-                    $"Can't convert the given parameter at position {i + 1} (\"{arg}\") to parameter " +
-                    $"{parameterName} of type {targetType.FullName}: {e}", e);
-            }
-        };
-    }
-
-    private static Node? FindTypedNodeInChildren(Node node, Type type)
-    {
-        if (type.IsInstanceOfType(node))
-        {
-            return node;
-        }
-
-        for (var i = 0; i < node.GetChildCount(); i++)
-        {
-            var child = node.GetChild(i);
-            var childResult = FindTypedNodeInChildren(child, type);
-            if (childResult != null)
-            {
-                return childResult;
-            }
-        }
-
-        return null;
-    }
-
-    internal static HashSet<ActionRegistrationMethod> ActionRegistrationMethods =
-        new HashSet<ActionRegistrationMethod>();
-
-
-    public static void AddRegistrationMethod(ActionRegistrationMethod registerActions)
-    {
-        ActionRegistrationMethods.Add(registerActions);
-    }
-
-    /// <summary>
-    /// TODO: replace with <see cref="YarnProjectEditorUtility.FunctionDeclarationReceiver "/>
-    /// A helper class that registers functions into a <see
-    /// cref="Yarn.Library"/>.
-    /// </summary>
-    private class LibraryRegistrationProxy : IActionRegistration
-    {
-        private Library library;
-
-        public LibraryRegistrationProxy(Library library)
-        {
-            this.library = library;
-        }
-
-        public void AddCommandHandler(string commandName, Delegate handler)
-        {
-            // No action; this class does not handle commands, only
-            // functions.
-            return;
-        }
-
-        public void AddCommandHandler(string commandName, MethodInfo methodInfo)
-        {
-            // No action; this class does not handle commands, only
-            // functions.
-            return;
-        }
-
-        public void AddFunction(string name, Delegate implementation)
-        {
-            // Check to see if the function already exists in our Library,
-            // and error out if it does
-            if (library.FunctionExists(name))
-            {
-                throw new ArgumentException(
-                    $"Cannot register function {name}: a function with this name already exists");
+                return fds.Result;
             }
 
-            // Register this function in the library
-            library.RegisterFunction(name, implementation);
+            // this happened to my buddy Eric
+            if (result is FunctionDispatchSucceededAsynchronously<int> fda0)
+            {
+                return await fda0.Task;
+            }
+            else if (result is FunctionDispatchSucceededAsynchronously<float> fda1)
+            {
+                return await fda1.Task;
+            }
+            else if (result is FunctionDispatchSucceededAsynchronously<double> fda2)
+            {
+                return await fda2.Task;
+            }
+            else if (result is FunctionDispatchSucceededAsynchronously<sbyte> fda3)
+            {
+                return await fda3.Task;
+            }
+            else if (result is FunctionDispatchSucceededAsynchronously<byte> fda4)
+            {
+                return await fda4.Task;
+            }
+            else if (result is FunctionDispatchSucceededAsynchronously<short> fda5)
+            {
+                return await fda5.Task;
+            }
+            else if (result is FunctionDispatchSucceededAsynchronously<ushort> fda6)
+            {
+                return await fda6.Task;
+            }
+            else if (result is FunctionDispatchSucceededAsynchronously<uint> fda7)
+            {
+                return await fda7.Task;
+            }
+            else if (result is FunctionDispatchSucceededAsynchronously<long> fda8)
+            {
+                return await fda8.Task;
+            }
+            else if (result is FunctionDispatchSucceededAsynchronously<ulong> fda9)
+            {
+                return await fda9.Task;
+            }
+            else if (result is FunctionDispatchSucceededAsynchronously<decimal> fda10)
+            {
+                return await fda10.Task;
+            }
+            else if (result is FunctionDispatchSucceededAsynchronously<string> fda11)
+            {
+                return await fda11.Task;
+            }
+            else if (result is FunctionDispatchSucceededAsynchronously<bool> fda12)
+            {
+                return await fda12.Task;
+            }
+
+            throw new ArgumentException($"Unable to correctly dispatch the {functionName} function it dispatched as a {result.GetType()}");
         }
-
-        public void RemoveCommandHandler(string commandName) =>
-            throw new InvalidOperationException("This class does not support removing actions.");
-
-        public void RemoveFunction(string name) =>
-            throw new InvalidOperationException("This class does not support removing actions.");
-
-
-        public void RegisterFunctionDeclaration(string name, Type returnType, Type[] parameterTypes)
-        {
-            /* no-op */
-        }
-    }
-
-    /// TODO: replace with <see cref="YarnProjectEditorUtility.FunctionDeclarationReceiver "/>
-    public static Yarn.Library GetLibrary()
-    {
-        var library = new Yarn.Library();
-
-        var proxy = new LibraryRegistrationProxy(library);
-
-        foreach (var registrationMethod in ActionRegistrationMethods)
-        {
-            registrationMethod.Invoke(proxy, RegistrationType.Compilation);
-        }
-
-        return library;
-    }
-
-    public void AddCommandHandler(string commandName, Func<object> handler)
-    {
-        AddCommandHandler(commandName, (Delegate)handler);
-    }
-
-    public void RegisterFunctionDeclaration(string name, Type returnType, Type[] parameterTypes)
-    {
-        /* no-op */
+        throw new ArgumentException($"Unable to find a function called {functionName}");
     }
 }
