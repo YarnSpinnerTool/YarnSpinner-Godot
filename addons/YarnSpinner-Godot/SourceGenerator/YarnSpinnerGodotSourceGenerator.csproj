@@ -19,6 +19,6 @@
         <PackageReference Include="YarnSpinner.Diagnostics" Version="3.3.2" PrivateAssets="All" ExcludeAssets="runtime" />
         <PackageReference Include="YarnSpinner.Shared" Version="3.3.2" PrivateAssets="All" ExcludeAssets="runtime" />
         <PackageReference Include="YarnSpinner.HostAnalysis" Version="3.3.2" PrivateAssets="All" ExcludeAssets="runtime" />
-        <PackageReference Include="System.Text.Json" Version="6.0.0-preview" PrivateAssets="all" GeneratePathProperty="true" />
+        <PackageReference Include="System.Text.Json" Version="6.0.0-preview.1.21102.12" PrivateAssets="all" GeneratePathProperty="true" />
     </ItemGroup>
 </Project>

@@ -150,25 +150,25 @@ public partial class Actions : IActionRegistration
         {
             if (method.ReturnType.FullName == art)
             {
-                return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.AsyncVoid, method.DeclaringType.ToNamedType(), parameters.ToArray());
+                return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.AsyncVoid, method.DeclaringType.ToNamedType(), parameters.ToArray());
             }
         }
             
         if (method.ReturnType == typeof(void))
         {
-            return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.Void, method.DeclaringType.ToNamedType(), parameters.ToArray());
+            return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.Void, method.DeclaringType.ToNamedType(), parameters.ToArray());
         }
         else if(basicReturns.ContainsKey(method.ReturnType))
         {
-            return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, basicReturns[method.ReturnType], method.DeclaringType.ToNamedType(), parameters.ToArray());
+            return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, basicReturns[method.ReturnType], method.DeclaringType.ToNamedType(), parameters.ToArray());
         }
         else if (method.ReturnType.FullName == "UnityEngine.Coroutine")
         {
-            return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.CoroutineVoid, method.DeclaringType.ToNamedType(), parameters.ToArray());
+            return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.CoroutineVoid, method.DeclaringType.ToNamedType(), parameters.ToArray());
         }
         else if (method.ReturnType == typeof(IEnumerator))
         {
-            return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.IEnumeratorVoid, method.DeclaringType.ToNamedType(), parameters.ToArray());
+            return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.IEnumeratorVoid, method.DeclaringType.ToNamedType(), parameters.ToArray());
         }
         else
         {
@@ -191,11 +191,11 @@ public partial class Actions : IActionRegistration
                                 switch (basicReturns[internalType])
                                 {
                                     case ReturnType.String:
-                                        return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.AsyncString, method.DeclaringType.ToNamedType(), parameters.ToArray());
+                                        return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.AsyncString, method.DeclaringType.ToNamedType(), parameters.ToArray());
                                     case ReturnType.Number:
-                                        return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.AsyncNumber, method.DeclaringType.ToNamedType(), parameters.ToArray());
+                                        return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.AsyncNumber, method.DeclaringType.ToNamedType(), parameters.ToArray());
                                     case ReturnType.Boolean:
-                                        return new Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.Boolean, method.DeclaringType.ToNamedType(), parameters.ToArray());
+                                        return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.Boolean, method.DeclaringType.ToNamedType(), parameters.ToArray());
                                 }
                             }
                         }
@@ -218,7 +218,7 @@ public partial class Actions : IActionRegistration
         // enums
         // as long as they are a Yarn Enum
         // game objects
-        // component derived classes
+        // Node derived classes
         // parameters can
         // be an array of the above types
         // as long as it is the last parameter
@@ -273,7 +273,7 @@ public partial class Actions : IActionRegistration
         {
             return new TokenParameter(parameterInfo.Name, pType == typeof(LineCancellationToken), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
         }
-        else if (typeof(GameObject).IsAssignableFrom(pType))
+        else if (typeof(Node).IsAssignableFrom(pType))
         {
             return new GameObjectParameter(parameterInfo.Name, pType.ToNamedType(), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
         }
@@ -311,7 +311,7 @@ public partial class Actions : IActionRegistration
             var action = Actions.ActionFromMethodInfo(@delegate.Method, name, actionType);
             if (action is not InvalidAction)
             {
-                if (!Shared.Action.TryValidateAction(action, Array.Empty<Shared.YarnConverter>(), null, false))
+                if (!Yarn.Shared.Action.TryValidateAction(action, Array.Empty<YarnConverter>(), null, false))
                 {
                     GD.PushError("failed command validation");
                     action = new InvalidAction(action.Name, actionType);
@@ -368,7 +368,8 @@ public partial class Actions : IActionRegistration
                     value = null;
                     return false;
                 }
-                value = targetNode.GetComponentInChildren(type);
+
+                value = FindTypedNodeInChildren(targetNode, type);
                 return value != null;
             }
             else if (parameter is BasicParameter bp)
@@ -1151,4 +1152,26 @@ public partial class Actions : IActionRegistration
         }
         throw new ArgumentException($"Unable to find a function called {functionName}");
     }
+    
+    
+    private static Node? FindTypedNodeInChildren(Node node, Type type)
+    {
+        if (type.IsInstanceOfType(node))
+        {
+            return node;
+        }
+
+        for (var i = 0; i < node.GetChildCount(); i++)
+        {
+            var child = node.GetChild(i);
+            var childResult = FindTypedNodeInChildren(child, type);
+            if (childResult != null)
+            {
+                return childResult;
+            }
+        }
+
+        return null;
+    }
+
 }
