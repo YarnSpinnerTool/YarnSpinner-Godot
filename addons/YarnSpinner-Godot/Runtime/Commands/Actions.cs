@@ -29,9 +29,11 @@ public static class ActionExtensions
     public static NamedType ToNamedType(this Type type)
     {
         bool isGodotNode = typeof(Godot.Node).IsAssignableFrom(type);
-        var nt = new NamedType($"global::{type.FullName}", type.Name, type.FullName ?? "NoFullType", YarnSpecialType.Other, isGodotNode);
+        var nt = new NamedType($"global::{type.FullName}", type.Name, type.FullName ?? "NoFullType",
+            YarnSpecialType.Other, isGodotNode);
         return nt;
     }
+
     /// <summary>
     /// Given a reflection method info returns the string global string form of the method name
     /// <param name="methodInfo">The methodinfo to convert</param>
@@ -41,6 +43,7 @@ public static class ActionExtensions
     {
         return $"global::{methodInfo.FullMethodName()}";
     }
+
     /// <summary>
     /// Given a reflection method info returns a full form string form of the method name
     /// </summary>
@@ -50,6 +53,7 @@ public static class ActionExtensions
     {
         return $"{method.DeclaringType!.FullName}.{method.Name}";
     }
+
     /// <summary>
     /// Given a Type converts it into the Yarn.Shared.YarnSpecialType equivalent
     /// </summary>
@@ -59,25 +63,26 @@ public static class ActionExtensions
     {
         Dictionary<Type, YarnSpecialType> basicReturns = new()
         {
-            {typeof(string), YarnSpecialType.String},
-            {typeof(bool), YarnSpecialType.Boolean},
-            {typeof(int), YarnSpecialType.Int32},
-            {typeof(uint), YarnSpecialType.UInt32},
-            {typeof(short), YarnSpecialType.Int16},
-            {typeof(ushort), YarnSpecialType.UInt16},
-            {typeof(byte), YarnSpecialType.Byte},
-            {typeof(sbyte), YarnSpecialType.SByte},
-            {typeof(long), YarnSpecialType.Int64},
-            {typeof(ulong), YarnSpecialType.UInt64},
-            {typeof(float), YarnSpecialType.Single},
-            {typeof(double), YarnSpecialType.Double},
-            {typeof(decimal), YarnSpecialType.Decimal},
+            { typeof(string), YarnSpecialType.String },
+            { typeof(bool), YarnSpecialType.Boolean },
+            { typeof(int), YarnSpecialType.Int32 },
+            { typeof(uint), YarnSpecialType.UInt32 },
+            { typeof(short), YarnSpecialType.Int16 },
+            { typeof(ushort), YarnSpecialType.UInt16 },
+            { typeof(byte), YarnSpecialType.Byte },
+            { typeof(sbyte), YarnSpecialType.SByte },
+            { typeof(long), YarnSpecialType.Int64 },
+            { typeof(ulong), YarnSpecialType.UInt64 },
+            { typeof(float), YarnSpecialType.Single },
+            { typeof(double), YarnSpecialType.Double },
+            { typeof(decimal), YarnSpecialType.Decimal },
         };
 
         if (basicReturns.TryGetValue(type, out var result))
         {
             return result;
         }
+
         return YarnSpecialType.Other;
     }
 }
@@ -94,27 +99,29 @@ public partial class Actions : IActionRegistration
         "Cysharp.Threading.Tasks.UniTask",
         "UnityEngine.Awaitable",
     };
+
     private static Type[] asyncOpenReturns =
     {
         typeof(YarnSpinnerGodot.YarnTask<>),
         typeof(System.Threading.Tasks.Task<>),
     };
+
     private static Dictionary<Type, ReturnType> basicReturns = new()
     {
-        {typeof(string), ReturnType.String},
-        {typeof(bool), ReturnType.Boolean},
+        { typeof(string), ReturnType.String },
+        { typeof(bool), ReturnType.Boolean },
 
-        {typeof(int), ReturnType.Number},
-        {typeof(uint), ReturnType.Number},
-        {typeof(short), ReturnType.Number},
-        {typeof(ushort), ReturnType.Number},
-        {typeof(byte), ReturnType.Number},
-        {typeof(sbyte), ReturnType.Number},
-        {typeof(long), ReturnType.Number},
-        {typeof(ulong), ReturnType.Number},
-        {typeof(float), ReturnType.Number},
-        {typeof(double), ReturnType.Number},
-        {typeof(decimal), ReturnType.Number},
+        { typeof(int), ReturnType.Number },
+        { typeof(uint), ReturnType.Number },
+        { typeof(short), ReturnType.Number },
+        { typeof(ushort), ReturnType.Number },
+        { typeof(byte), ReturnType.Number },
+        { typeof(sbyte), ReturnType.Number },
+        { typeof(long), ReturnType.Number },
+        { typeof(ulong), ReturnType.Number },
+        { typeof(float), ReturnType.Number },
+        { typeof(double), ReturnType.Number },
+        { typeof(decimal), ReturnType.Number },
     };
 
     /// <summary>
@@ -137,38 +144,44 @@ public partial class Actions : IActionRegistration
 
         // super crude hack to make it "detect" if it is a local function or lambda
         // this isn't realistically rigorous enough but will work for now I think
-        if (method.Name.Contains('<') &&  method.Name.Contains('>'))
+        if (method.Name.Contains('<') && method.Name.Contains('>'))
         {
             isInstance = false;
         }
+
         if (method.IsStatic)
         {
             isInstance = false;
         }
-            
+
         foreach (var art in asyncReturns)
         {
             if (method.ReturnType.FullName == art)
             {
-                return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.AsyncVoid, method.DeclaringType.ToNamedType(), parameters.ToArray());
+                return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance,
+                    ReturnType.AsyncVoid, method.DeclaringType!.ToNamedType(), parameters.ToArray());
             }
         }
-            
+
         if (method.ReturnType == typeof(void))
         {
-            return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.Void, method.DeclaringType.ToNamedType(), parameters.ToArray());
+            return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance,
+                ReturnType.Void, method.DeclaringType!.ToNamedType(), parameters.ToArray());
         }
-        else if(basicReturns.ContainsKey(method.ReturnType))
+        else if (basicReturns.ContainsKey(method.ReturnType))
         {
-            return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, basicReturns[method.ReturnType], method.DeclaringType.ToNamedType(), parameters.ToArray());
+            return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance,
+                basicReturns[method.ReturnType], method.DeclaringType!.ToNamedType(), parameters.ToArray());
         }
         else if (method.ReturnType.FullName == "UnityEngine.Coroutine")
         {
-            return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.CoroutineVoid, method.DeclaringType.ToNamedType(), parameters.ToArray());
+            return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance,
+                ReturnType.CoroutineVoid, method.DeclaringType!.ToNamedType(), parameters.ToArray());
         }
         else if (method.ReturnType == typeof(IEnumerator))
         {
-            return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.IEnumeratorVoid, method.DeclaringType.ToNamedType(), parameters.ToArray());
+            return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance,
+                ReturnType.IEnumeratorVoid, method.DeclaringType!.ToNamedType(), parameters.ToArray());
         }
         else
         {
@@ -191,11 +204,17 @@ public partial class Actions : IActionRegistration
                                 switch (basicReturns[internalType])
                                 {
                                     case ReturnType.String:
-                                        return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.AsyncString, method.DeclaringType.ToNamedType(), parameters.ToArray());
+                                        return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name,
+                                            actionType, isInstance, ReturnType.AsyncString,
+                                            method.DeclaringType!.ToNamedType(), parameters.ToArray());
                                     case ReturnType.Number:
-                                        return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.AsyncNumber, method.DeclaringType.ToNamedType(), parameters.ToArray());
+                                        return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name,
+                                            actionType, isInstance, ReturnType.AsyncNumber,
+                                            method.DeclaringType!.ToNamedType(), parameters.ToArray());
                                     case ReturnType.Boolean:
-                                        return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name, actionType, isInstance, ReturnType.Boolean, method.DeclaringType.ToNamedType(), parameters.ToArray());
+                                        return new Yarn.Shared.Action(yarnName, method.GlobalMethodName(), method.Name,
+                                            actionType, isInstance, ReturnType.Boolean,
+                                            method.DeclaringType!.ToNamedType(), parameters.ToArray());
                                 }
                             }
                         }
@@ -224,7 +243,7 @@ public partial class Actions : IActionRegistration
         // as long as it is the last parameter
         // and not a token
         // have default values
-            
+
         // is it an array?
         var pType = parameterInfo.ParameterType;
         if (parameterInfo.ParameterType.IsArray)
@@ -233,10 +252,10 @@ public partial class Actions : IActionRegistration
         }
 
         // is it attributed as an enum?
-        string? enumAttributeValue = parameterInfo.GetCustomAttribute<Attributes.YarnEnumParameterAttribute>()?.Name;
+        string? enumAttributeValue = parameterInfo.GetCustomAttribute<YarnEnumParameterAttribute>()?.Name;
 
         // is it attributed as a node?
-        var nodeAttributeType = typeof(Attributes.YarnNodeParameterAttribute);
+        var nodeAttributeType = typeof(YarnNodeParameterAttribute);
         var isNodeAttributed = parameterInfo.GetCustomAttribute(nodeAttributeType) != null;
 
         // and finally does it have a default value?
@@ -266,35 +285,49 @@ public partial class Actions : IActionRegistration
                 continue;
             }
 
-            return new BasicParameter(parameterInfo.Name, basics[i].ToSpecialType(), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
+            return new BasicParameter(parameterInfo.Name!, basics[i].ToSpecialType(),
+                parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay,
+                isNodeAttributed, enumAttributeValue);
         }
 
         if (pType == typeof(System.Threading.CancellationToken) || pType == typeof(LineCancellationToken))
         {
-            return new TokenParameter(parameterInfo.Name, pType == typeof(LineCancellationToken), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
+            return new TokenParameter(parameterInfo.Name!, pType == typeof(LineCancellationToken),
+                parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay,
+                isNodeAttributed, enumAttributeValue);
         }
         else if (typeof(Node).IsAssignableFrom(pType))
         {
-            return new GameObjectParameter(parameterInfo.Name, pType.ToNamedType(), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
+            return new GameObjectParameter(parameterInfo.Name!, pType.ToNamedType(), parameterInfo.ParameterType.IsArray,
+                parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed,
+                enumAttributeValue);
         }
-        else if (typeof(Component).IsAssignableFrom(pType))
+        else if (typeof(Node).IsAssignableFrom(pType))
         {
-            return new ComponentParameter(parameterInfo.Name, pType.ToNamedType(), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
+            return new ComponentParameter(parameterInfo.Name!, pType.ToNamedType(), parameterInfo.ParameterType.IsArray,
+                parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed,
+                enumAttributeValue);
         }
-        else if (pType.IsEnum && pType.IsDefined(typeof(Attributes.YarnGeneratedEnumAttribute), false))
+        else if (pType!.IsEnum && pType.IsDefined(typeof(YarnGeneratedEnumAttribute), false))
         {
             // so now we know we are an enum and flagged as a yarn generated enum
             // which means we can now trust the source gen to have written the requisite code to let us interface with this
             // but I am unsure if I can do dynamic calls like this...
-            var attribute = pType.GetCustomAttribute<Attributes.YarnGeneratedEnumAttribute>();
+            var attribute = pType.GetCustomAttribute<YarnGeneratedEnumAttribute>();
             if (attribute == null)
             {
-                return new UnknownParameter(parameterInfo.Name, pType.ToNamedType(), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, null);
+                return new UnknownParameter(parameterInfo.Name!, pType.ToNamedType(),
+                    parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue,
+                    defaultDisplay, isNodeAttributed, null);
             }
-            return new EnumParameter(parameterInfo.Name, pType.Name, attribute.backing, parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
+
+            return new EnumParameter(parameterInfo.Name!, pType.Name, attribute.backing,
+                parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay,
+                isNodeAttributed, enumAttributeValue);
         }
 
-        return new UnknownParameter(parameterInfo.Name, pType.ToNamedType(), parameterInfo.ParameterType.IsArray, parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
+        return new UnknownParameter(parameterInfo.Name!, pType.ToNamedType(), parameterInfo.ParameterType.IsArray,
+            parameterInfo.IsOut, parameterInfo.HasDefaultValue, defaultDisplay, isNodeAttributed, enumAttributeValue);
     }
 
     /// <summary>
@@ -335,7 +368,7 @@ public partial class Actions : IActionRegistration
             var action = Actions.ActionFromMethodInfo(method, name, actionType);
             if (action is not InvalidAction)
             {
-                if (!Shared.Action.TryValidateAction(action, Array.Empty<Shared.YarnConverter>(), null, false))
+                if (!Yarn.Shared.Action.TryValidateAction(action, Array.Empty<Yarn.Shared.YarnConverter>(), null, false))
                 {
                     action = new InvalidAction(action.Name, actionType);
                 }
@@ -362,7 +395,8 @@ public partial class Actions : IActionRegistration
             }
             else if (parameter is ComponentParameter cp)
             {
-                var targetNode = DialogueRunner.FindChild((input.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                var targetNode =
+                    DialogueRunner.FindChild((input.ToString(System.Globalization.CultureInfo.InvariantCulture)));
                 if (targetNode == null)
                 {
                     value = null;
@@ -398,7 +432,7 @@ public partial class Actions : IActionRegistration
                     {
                         value = input.ToDouble(System.Globalization.CultureInfo.InvariantCulture);
                         return true;
-                    }    
+                    }
                     case YarnSpecialType.Int16:
                     {
                         value = input.ToInt16(System.Globalization.CultureInfo.InvariantCulture);
@@ -439,7 +473,7 @@ public partial class Actions : IActionRegistration
                         value = input.ToUInt64(System.Globalization.CultureInfo.InvariantCulture);
                         return true;
                     }
-                        
+
                     default:
                         value = null;
                         return false;
@@ -468,13 +502,14 @@ public partial class Actions : IActionRegistration
             }
             else if (parameter is ComponentParameter cp)
             {
-                var go = DialogueRunner.FindChild(input);
-                if (go == null)
+                var node = DialogueRunner.FindChild(input);
+                if (node == null)
                 {
                     value = null;
                     return false;
                 }
-                value = go.GetComponentInChildren(type);
+
+                value = FindTypedNodeInChildren(node, type); 
                 return value != null;
             }
             else if (parameter is BasicParameter bp)
@@ -486,7 +521,8 @@ public partial class Actions : IActionRegistration
                         return true;
 
                     case YarnSpecialType.Boolean:
-                        value = input == parameter.Name || input.ToLowerInvariant() == "true"; // should this be a case insenstive check?
+                        value = input == parameter.Name ||
+                                input.ToLowerInvariant() == "true"; // should this be a case insenstive check?
                         return true;
 
                     case YarnSpecialType.Byte:
@@ -506,7 +542,7 @@ public partial class Actions : IActionRegistration
                         var result = double.TryParse(input, out var converted);
                         value = converted;
                         return result;
-                    }    
+                    }
                     case YarnSpecialType.Int16:
                     {
                         var result = short.TryParse(input, out var converted);
@@ -555,7 +591,7 @@ public partial class Actions : IActionRegistration
                         value = converted;
                         return result;
                     }
-                        
+
                     default:
                         value = null;
                         return false;
@@ -618,12 +654,12 @@ public partial class Actions : IActionRegistration
                 }
 
                 var pType = parameterInfos[i].ParameterType;
-                    
+
                 // if we are an array we eat all the remaining values
                 if (p.IsArray)
                 {
                     // need to get the element type out of the array
-                    pType = parameterInfos[i].ParameterType.GetElementType();
+                    pType = parameterInfos[i].ParameterType.GetElementType()!;
 
                     var remainingParameters = paramSlice.Count - i;
                     // if we have no parameters left in the invocation we don't need to bother doing anythign
@@ -643,10 +679,12 @@ public partial class Actions : IActionRegistration
                         }
                         else
                         {
-                            GD.PushError($"Unable to determine a way to convert {paramSlice[i + j]} into a {pType.Name}.");
+                            GD.PushError(
+                                $"Unable to determine a way to convert {paramSlice[i + j]} into a {pType.Name}.");
                             return new ActionDispatchFailed(StatusType.InvalidParameter);
                         }
                     }
+
                     resolvedParams[i] = array;
                 }
                 else
@@ -681,23 +719,25 @@ public partial class Actions : IActionRegistration
                 // we check for the converted type first just in case it has a custom converter on a type that is also a mono behaviour
                 var targetName = parameters[0].ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-                if (ActionInvoker.TryRuntimeConvert(targetName, Method.DeclaringType, out object? target))
+                if (ActionInvoker.TryRuntimeConvert(targetName, Method.DeclaringType!, out object? target))
                 {
-                    returnValue = this.Method.Invoke(target, resolvedParams);
+                    returnValue = this.Method.Invoke(target, resolvedParams)!;
                 }
                 else if (typeof(Godot.Node).IsAssignableFrom(Method.DeclaringType))
                 {
-                    var go = DialogueRunner.FindChild(targetName);
-                    if (go == null)
+                    var node = DialogueRunner.FindChild(targetName);
+                    if (node == null)
                     {
                         return new ActionDispatchFailed(StatusType.NoTargetFound);
                     }
-                    target = go.GetComponentInChildren(Method.DeclaringType);
+
+                    target = FindTypedNodeInChildren( node, Method.DeclaringType);
                     if (target == null)
                     {
                         return new ActionDispatchFailed(StatusType.NoTargetFound);
                     }
-                    returnValue = this.Method.Invoke(target, resolvedParams);
+
+                    returnValue = this.Method.Invoke(target, resolvedParams)!;
                 }
                 else
                 {
@@ -708,7 +748,7 @@ public partial class Actions : IActionRegistration
             {
                 // it's static so I don't need a target
                 // I can just call it
-                returnValue = this.Method.Invoke(this.Target, resolvedParams);
+                returnValue = this.Method.Invoke(this.Target, resolvedParams)!;
             }
 
             return ProcessFunctionReturn(returnValue);
@@ -749,7 +789,7 @@ public partial class Actions : IActionRegistration
                 // which is the name of the command itself
                 paramSlice = new ArraySegment<string>(parameters, 1, parameters.Length - 1);
             }
-                
+
             object?[] resolvedParams = new object[Action.Parameters.Length];
             var parameterInfos = Method.GetParameters();
 
@@ -767,16 +807,17 @@ public partial class Actions : IActionRegistration
                     {
                         resolvedParams[i] = token.HurryUpToken;
                     }
+
                     continue;
                 }
 
                 var pType = parameterInfos[i].ParameterType;
-                    
+
                 // if we are an array we eat all the remaining values
                 if (p.IsArray)
                 {
                     // need to get the element type out of the array
-                    pType = parameterInfos[i].ParameterType.GetElementType();
+                    pType = parameterInfos[i].ParameterType.GetElementType()!;
 
                     var remainingParameters = paramSlice.Count - i;
                     // if we have no parameters left in the invocation we don't need to bother doing anythign
@@ -796,10 +837,12 @@ public partial class Actions : IActionRegistration
                         }
                         else
                         {
-                            GD.PushError($"Unable to determine a way to convert {paramSlice[i + j]} into a {pType.Name}.");
+                            GD.PushError(
+                                $"Unable to determine a way to convert {paramSlice[i + j]} into a {pType.Name}.");
                             return new ActionDispatchFailed(StatusType.InvalidParameter);
                         }
                     }
+
                     resolvedParams[i] = array;
                 }
                 else
@@ -834,23 +877,25 @@ public partial class Actions : IActionRegistration
                 // we check for the converted type first just in case it has a custom converter on a type that is also a mono behaviour
                 var targetName = parameters[1].ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-                if (ActionInvoker.TryRuntimeConvert(targetName, Method.DeclaringType, out object? target))
+                if (ActionInvoker.TryRuntimeConvert(targetName, Method.DeclaringType!, out object? target))
                 {
-                    returnValue = this.Method.Invoke(target, resolvedParams);
+                    returnValue = this.Method.Invoke(target, resolvedParams)!;
                 }
-                else if (typeof(UnityEngine.Component).IsAssignableFrom(Method.DeclaringType))
+                else if (typeof(Node).IsAssignableFrom(Method.DeclaringType))
                 {
                     var go = DialogueRunner.FindChild(targetName);
                     if (go == null)
                     {
                         return new ActionDispatchFailed(StatusType.NoTargetFound);
                     }
-                    target = go.GetComponentInChildren(Method.DeclaringType);
+
+                    target = FindTypedNodeInChildren(go, Method.DeclaringType);
                     if (target == null)
                     {
                         return new ActionDispatchFailed(StatusType.NoTargetFound);
                     }
-                    returnValue = this.Method.Invoke(target, resolvedParams);
+
+                    returnValue = this.Method.Invoke(target, resolvedParams)!;
                 }
                 else
                 {
@@ -861,7 +906,7 @@ public partial class Actions : IActionRegistration
             {
                 // it's static so I don't need a target
                 // I can just call it
-                returnValue = this.Method.Invoke(this.Target, resolvedParams);
+                returnValue = this.Method.Invoke(this.Target, resolvedParams)!;
             }
 
             return ProcessCommandReturn(returnValue, dispatcher);
@@ -906,7 +951,7 @@ public partial class Actions : IActionRegistration
                 System.Threading.Tasks.Task<decimal> at => new FunctionDispatchSucceededAsynchronously<decimal>(at),
                 System.Threading.Tasks.Task<string> at => new FunctionDispatchSucceededAsynchronously<string>(at),
                 System.Threading.Tasks.Task<bool> at => new FunctionDispatchSucceededAsynchronously<bool>(at),
-                
+
                 YarnTask<int> at => new FunctionDispatchSucceededAsynchronously<int>(at),
                 YarnTask<float> at => new FunctionDispatchSucceededAsynchronously<float>(at),
                 YarnTask<double> at => new FunctionDispatchSucceededAsynchronously<double>(at),
@@ -958,7 +1003,8 @@ public partial class Actions : IActionRegistration
 
         if (_commands.ContainsKey(commandName))
         {
-            GD.PushError($"Failed to register command {commandName}: a command by this name has already been registered.");
+            GD.PushError(
+                $"Failed to register command {commandName}: a command by this name has already been registered.");
             return;
         }
         else
@@ -985,11 +1031,13 @@ public partial class Actions : IActionRegistration
             return;
         }
 #if YARN_SOURCE_GENERATION_DEBUG_LOGGING
-        GD.Print($"Registering command {name} from method {implementation.Method.DeclaringType.FullName}.{implementation.Method.Name}");
+        GD.Print(
+            $"Registering command {name} from method {implementation.Method.DeclaringType!.FullName}.{implementation.Method.Name}");
 #endif
 
         _functions.Add(name, new RuntimeAction(name, implementation, ActionType.Function));
     }
+
     internal void AddFunction(string name, MethodInfo implementation)
     {
         if (name.Contains(' '))
@@ -1004,7 +1052,8 @@ public partial class Actions : IActionRegistration
             return;
         }
 #if YARN_SOURCE_GENERATION_DEBUG_LOGGING
-        GD.Print($"Registering command {name} from method {implementation.DeclaringType.FullName}.{implementation.Name}");
+        GD.Print(
+            $"Registering command {name} from method {implementation.DeclaringType!.FullName}.{implementation.Name}");
 #endif
 
         _functions.Add(name, new RuntimeAction(name, implementation, ActionType.Function));
@@ -1021,7 +1070,8 @@ public partial class Actions : IActionRegistration
 
         if (_commands.ContainsKey(commandName))
         {
-            GD.PushError($"Failed to register command {commandName}: a command by this name has already been registered.");
+            GD.PushError(
+                $"Failed to register command {commandName}: a command by this name has already been registered.");
             return;
         }
         else
@@ -1029,12 +1079,14 @@ public partial class Actions : IActionRegistration
             _commands.Add(commandName, new RuntimeAction(commandName, methodInfo, ActionType.Command));
         }
     }
+
     /// <inheritdoc />
     public void RemoveCommandHandler(string commandName)
     {
         if (_commands.Remove(commandName) == false)
         {
-            GD.PushError($"Can't remove command {commandName}, because no command with this name is currently registered.");
+            GD.PushError(
+                $"Can't remove command {commandName}, because no command with this name is currently registered.");
         }
     }
 
@@ -1046,6 +1098,7 @@ public partial class Actions : IActionRegistration
             GD.PushError($"Cannot remove function {name}: no function with that name exists in the library");
             return;
         }
+
         _functions.Remove(name);
     }
 
@@ -1053,6 +1106,7 @@ public partial class Actions : IActionRegistration
     {
         return _functions.ContainsKey(functionName);
     }
+
     internal bool CanDispatch(string commandName)
     {
         return _commands.ContainsKey(commandName);
@@ -1079,7 +1133,8 @@ public partial class Actions : IActionRegistration
         }
     }
 
-    internal async YarnTask<IConvertible> Invoke(string functionName, IConvertible[] parameters, System.Threading.CancellationToken token)
+    internal async YarnTask<IConvertible> Invoke(string functionName, IConvertible[] parameters,
+        System.Threading.CancellationToken token)
     {
         if (_functions.TryGetValue(functionName, out var function))
         {
@@ -1148,12 +1203,14 @@ public partial class Actions : IActionRegistration
                 return await fda12.Task;
             }
 
-            throw new ArgumentException($"Unable to correctly dispatch the {functionName} function it dispatched as a {result.GetType()}");
+            throw new ArgumentException(
+                $"Unable to correctly dispatch the {functionName} function it dispatched as a {result.GetType()}");
         }
+
         throw new ArgumentException($"Unable to find a function called {functionName}");
     }
-    
-    
+
+
     private static Node? FindTypedNodeInChildren(Node node, Type type)
     {
         if (type.IsInstanceOfType(node))
@@ -1173,5 +1230,4 @@ public partial class Actions : IActionRegistration
 
         return null;
     }
-
 }

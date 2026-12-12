@@ -189,11 +189,7 @@ public interface DialoguePresenterBase
     public List<IActionMarkupHandler> ActionMarkupHandlers { get; }
 
     // these return void instead of YarnTask because currently the VM doesn't wait on node enter/exit so we can't either
-    public void OnNodeEnter(string nodeName)
-    {
-    }
+    public YarnTask OnNodeEnter(string nodeName, CancellationToken token = default) => YarnTask.CompletedTask;
 
-    public void OnNodeExit(string nodeName)
-    {
-    }
+    public YarnTask OnNodeExit(string nodeName, CancellationToken token = default) => YarnTask.CompletedTask;
 }

@@ -56,40 +56,6 @@ public struct LineCancellationToken
     /// then this token will become cancelled as well.
     /// </remarks>
     public CancellationToken HurryUpToken;
-
-    /// <summary>
-    /// Gets a value indicating whether the dialogue runner has requested
-    /// that the next line be shown.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// If this value is <see langword="true"/>, dialogue presenters should
-    /// present the current line, so that the next piece of content can
-    /// be shown to the user.
-    /// </para>
-    /// <para>
-    /// If this property is <see langword="true"/>, then <see
-    /// cref="IsHurryUpRequested"/> will also be true.</para>
-    /// </remarks>
-    public readonly bool IsNextLineRequested => NextLineToken.IsCancellationRequested;
-
-    /// <summary>
-    /// Gets a value indicating whether the user has requested that the line
-    /// be hurried up.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// If this value is <see langword="true"/>, Dialogue presenters should speed up any ongoing delivery of the content,
-    /// such as on-screen animations, but are not required to finish delivering the line entirely
-    /// (that is, UI elements may remain on screen)
-    /// </para>
-    /// <para>
-    /// If <see cref="IsNextContentRequested"/> is <see langword="true"/>,
-    /// then this property will also be <see langword="true"/>.
-    /// </para>
-    /// </remarks>
-    ///
-    public readonly bool IsHurryUpRequested => HurryUpToken.IsCancellationRequested;
 }
 
 /// <summary>
@@ -112,7 +78,9 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
         First,
         Custom,
     }
+
     [Export] public SaliencyStrategy saliencyStrategy = SaliencyStrategy.RandomBestLeastRecentlyViewed;
+
     static DialogueRunner()
     {
         // See comments on below method - trigger action registration from code generation. 
@@ -263,22 +231,6 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
     /// </remarks>
     [Export] public bool runSelectedOptionAsLine;
 
-
-    /// <summary>
-    /// Clear all event handlers for <see cref="onDialogueComplete"/>
-    /// </summary>
-    public void ClearAllOnDialogueComplete()
-    {
-        var connections = GetSignalConnectionList(SignalName.onDialogueComplete);
-        foreach (var connection in connections)
-        {
-            var callable = connection["callable"].AsCallable();
-            if (IsConnected(SignalName.onDialogueComplete, callable))
-            {
-                Disconnect(SignalName.onDialogueComplete, callable);
-            }
-        }
-    }
 
     /// <summary>
     /// A signal that is emitted when a <see
@@ -456,7 +408,7 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
             await Stop();
         }
 
-        await StartDialogue(nodeName);
+        StartDialogue(nodeName);
     }
 
 
@@ -475,7 +427,6 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
     /// </summary>
     public override void _ExitTree()
     {
-        CancelDialogue();
         dialogueCancellationSource?.Dispose();
         dialogueCancellationSource = null;
         destroyCancellationToken?.Dispose();
@@ -517,23 +468,6 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
         }
     }
 
-    private void CancelDialogue()
-    {
-        if (dialogueCancellationSource == null || Dialogue.IsActive == false)
-        {
-            // We're not running dialogue. There's nothing to cancel.
-            return;
-        }
-
-        // Cancel the current line, if any.
-        currentLineCancellationSource?.Cancel();
-
-        // Cancel the entire dialogue.
-        dialogueCancellationSource?.Cancel();
-
-        // Stop the dialogue. This will cause OnDialogueCompleted to be called.
-        Dialogue.Stop();
-    }
 
     /// <summary>
     /// Adds the new presenter into the collection of dialogue presenters the runner will inform of important dialogue events.
@@ -575,7 +509,7 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
         var pendingTasks = new HashSet<YarnTask>();
         foreach (var view in this.dialoguePresenters!)
         {
-            if (view == null)
+            if (!IsInstanceValid(view))
             {
                 // The view doesn't exist. Skip it.
                 continue;
@@ -586,12 +520,14 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
             {
                 try
                 {
-                    // todo implement destroy cancellation token with exittree
-                    await view.OnDialogueCompleteAsync(this.destroyCancellationToken);
+                    if (view is DialoguePresenterBase dpb)
+                    {
+                        await dpb.OnDialogueCompleteAsync(this.destroyCancellationToken!.Token);
+                    }
                 }
                 catch (System.Exception e)
                 {
-                    GD.PushException(e, view);
+                    GD.PushError(e, view);
                 }
             }
 
@@ -623,7 +559,10 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
                 continue;
             }
 
-            await presenter.OnNodeExit(node, token);
+            if (presenter is DialoguePresenterBase dpb)
+            {
+                await dpb.OnNodeExit(node, token);
+            }
         }
     }
 
@@ -642,7 +581,10 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
                 continue;
             }
 
-            await presenter.OnNodeEnter(node, token);
+            if (presenter is DialoguePresenterBase dpb)
+            {
+                await dpb.OnNodeEnter(node, token);
+            }
         }
     }
 
@@ -715,11 +657,17 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
         };
 
         List<YarnTask> commandNotification = new List<YarnTask>();
+        dialoguePresenters ??= [];
         foreach (var presenter in dialoguePresenters)
         {
-            if (presenter != null)
+            if (!IsInstanceValid(presenter))
             {
-                commandNotification.Add(presenter.RunCommand(command, metaToken));
+                continue;
+            }
+
+            if (presenter is DialoguePresenterBase dpb)
+            {
+                commandNotification.Add(dpb.RunCommand(command, metaToken));
             }
         }
 
@@ -734,6 +682,93 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
         currentContentHurryUpSource = null;
     }
 
+    private async YarnTask PresentLine(LocalizedLine line, CancellationToken token)
+    {
+        // if we have an existing cancellation source for this line we will still dispose of it before creating a new one linked to the dialogue token
+        // but this is HIGHLY likely indicative of an issue inside the dialogue runner
+        if (currentContentCancellationSource != null)
+        {
+            GD.PrintErr(
+                "Encountered a non-null current content cancellation token during Present Line, this is likely a bug.");
+        }
+
+        currentContentCancellationSource?.Dispose();
+        currentContentHurryUpSource?.Dispose();
+
+        currentContentCancellationSource = CancellationTokenSource.CreateLinkedTokenSource(token);
+
+        // now we make a new dependant hurry up cancellation token
+        currentContentHurryUpSource =
+            CancellationTokenSource.CreateLinkedTokenSource(currentContentCancellationSource.Token);
+        var metaToken = new LineCancellationToken
+        {
+            NextContentToken = currentContentCancellationSource.Token,
+            HurryUpToken = currentContentHurryUpSource.Token,
+        };
+
+        var pendingTasks = new HashSet<YarnTask>();
+        this.dialoguePresenters ??= [];
+        foreach (var view in this.dialoguePresenters)
+        {
+            if (!IsInstanceValid(view))
+            {
+                // The view doesn't exist. Skip it.
+                continue;
+            }
+
+            if (!view.IsInsideTree())
+            {
+                // The view is not enabled. Skip it.
+                continue;
+            }
+
+            // Tell all of our views to run this line, and give them a
+            // cancellation token they can use to interrupt the line if needed.
+            async YarnTask RunLineAndInvokeCompletion(DialoguePresenterBase view, LocalizedLine line,
+                LineCancellationToken token)
+            {
+                try
+                {
+                    // Run the line and wait for it to finish
+                    await view.RunLineAsync(line, token);
+                }
+                catch (System.OperationCanceledException)
+                {
+                    // The line presenter cancelled (rather than returning.)
+                    // This probably wasn't intended - they should clean up
+                    // and return null.
+                    GD.PrintErr(
+                        $"Dialogue presenter {((Node)view).Name} threw an {nameof(System.OperationCanceledException)} when running its {nameof(DialoguePresenterBase.RunLineAsync)} method. Dialogue presenters should not throw this exception; instead, clean up any needed user-facing content, and return.",
+                        view);
+                }
+                catch (System.Exception e)
+                {
+                    // If a dialogue presenter throws an exception, we need
+                    // to return, because the dialogue runner is waiting for
+                    // our task to complete. We'll log the exception so that
+                    // it's not lost, and exit here.
+                    GD.PrintErr(e, view);
+                }
+            }
+
+            if (view is DialoguePresenterBase dpb)
+            {
+                YarnTask task = RunLineAndInvokeCompletion(dpb, line, metaToken);
+                pendingTasks.Add(task);
+            }
+        }
+
+        // Wait for all line view tasks to finish delivering the line.
+        await YarnTask.WhenAll(pendingTasks);
+
+        // We're done; dispose of the cancellation sources. (Null-check them because if we're leaving play mode, then these references may no longer be valid.)
+        currentContentCancellationSource?.Dispose();
+        currentContentHurryUpSource?.Dispose();
+        currentContentCancellationSource = null;
+        currentContentHurryUpSource = null;
+    }
+
+    // todo port GDScript presenter logic
     /// <summary>
     /// Runs a localised line on all dialogue presenters.
     /// </summary>
@@ -744,318 +779,314 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
     /// </remarks>
     /// <param name="localisedLine"></param>
     /// <returns></returns>
-    private async YarnTask RunLocalisedLine(LocalizedLine localisedLine)
-    {
-        // Create a new cancellation source for this line, linked to the
-        // dialogue cancellation (if we have one). Dispose of the previous one,
-        // if we have it.
-        currentLineCancellationSource?.Dispose();
-        currentLineHurryUpSource?.Dispose();
-
-        if (dialogueCancellationSource != null)
-        {
-            currentLineCancellationSource =
-                CancellationTokenSource.CreateLinkedTokenSource(dialogueCancellationSource.Token);
-        }
-        else
-        {
-            currentLineCancellationSource = new CancellationTokenSource();
-        }
-
-        // now we make a new dependant hurry up cancellation token
-        currentLineHurryUpSource =
-            CancellationTokenSource.CreateLinkedTokenSource(currentLineCancellationSource.Token);
-        var metaToken = new LineCancellationToken
-        {
-            NextLineToken = currentLineCancellationSource.Token,
-            HurryUpToken = currentLineHurryUpSource.Token,
-        };
-
-        var pendingTasks = new HashSet<YarnTask>();
-        dialoguePresenters ??= [];
-        foreach (var presenter in this.dialoguePresenters)
-        {
-            if (!IsInstanceValid(presenter))
-            {
-                // The presenter doesn't exist. Skip it.
-                continue;
-            }
-
-            if (presenter is DialoguePresenterBase asyncPresenter)
-            {
-                // Tell all of our presenters to run this line, and give them a
-                // cancellation token they can use to interrupt the line if needed.
-
-                async YarnTask RunLineAndInvokeCompletion(LineCancellationToken token)
-                {
-                    try
-                    {
-                        // Run the line and wait for it to finish
-                        await asyncPresenter.RunLineAsync(localisedLine, token);
-                    }
-                    catch (Exception e)
-                    {
-                        GD.PushError(e, presenter);
-                    }
-                }
-
-                YarnTask task = RunLineAndInvokeCompletion(metaToken);
-
-                pendingTasks.Add(task);
-            }
-            else if (presenter.GetScript().Obj != null && presenter.GetScript().As<Resource>() is GDScript)
-            {
-                async YarnTask WaitForGDScriptPresenter(Godot.Node gdscriptPresenter)
-                {
-                    const string gdscriptMethodName = "run_line_async";
-                    if (!gdscriptPresenter.HasMethod(gdscriptMethodName))
-                    {
-                        return;
-                    }
-
-                    var methodReturn = gdscriptPresenter.Call(gdscriptMethodName,
-                        LocalizedLineToDict(localisedLine));
-                    if (methodReturn.Obj != null &&
-                        methodReturn.As<GodotObject>().GetClass() == "GDScriptFunctionState")
-                    {
-                        //  GDScript method with await statements - wait for them to finish.
-                        await ((SceneTree)Engine.GetMainLoop()).ToSignal(methodReturn.AsGodotObject(), "completed");
-                    }
-                }
-
-                pendingTasks.Add(WaitForGDScriptPresenter(presenter));
-            }
-        }
-
-        // Wait for all line presenter tasks to finish delivering the line.
-        await YarnTask.WhenAll(pendingTasks);
-        if (!IsInstanceValid(this))
-        {
-            // dialogue runner may have been deleted while awaiting.
-            return;
-        }
-        // We're done; dispose of the cancellation sources. (Null-check them because if we're leaving play mode, then these references may no longer be valid.)
-
-        currentLineCancellationSource?.Dispose();
-        currentLineCancellationSource = null;
-
-        currentLineHurryUpSource?.Dispose();
-        currentLineHurryUpSource = null;
-    }
-
-    private void OnOptionsReceived(OptionSet options)
-    {
-        OnOptionsReceivedAsync(options).Forget();
-    }
-
-    private async YarnTask OnOptionsReceivedAsync(OptionSet options)
-    {
-        // Create a cancellation source that represents 'we don't need you to
-        // select an option anymore'. Link it to the dialogue cancellation
-        // source, so that if dialogue gets cancelled, all options get
-        // cancelled.
-        CancellationTokenSource optionCancellationSource;
-        if (dialogueCancellationSource != null)
-        {
-            optionCancellationSource =
-                CancellationTokenSource.CreateLinkedTokenSource(dialogueCancellationSource.Token);
-        }
-        else
-        {
-            optionCancellationSource = new CancellationTokenSource();
-        }
-
-        DialogueOption[] localisedOptions = new DialogueOption[options.Options.Length];
-        for (int i = 0; i < options.Options.Length; i++)
-        {
-            var opt = options.Options[i];
-            LocalizedLine localizedLine =
-                await LineProvider.GetLocalizedLineAsync(opt.Line, optionCancellationSource.Token);
-            localizedLine.Source = this;
-            if (!IsInstanceValid(this))
-            {
-                return;
-            }
-
-            if (localizedLine == LocalizedLine.InvalidLine)
-            {
-                GD.PushError($"Failed to get a localised line for line {opt.Line.ID} (option {i + 1})!");
-            }
-
-            localisedOptions[i] = new DialogueOption
-            {
-                DialogueOptionID = opt.ID,
-                IsAvailable = opt.IsAvailable,
-                Line = localizedLine,
-                TextID = opt.Line.ID,
-            };
-        }
-
-        var dialogueSelectionTCS = new YarnTaskCompletionSource<DialogueOption?>();
-
-        async YarnTask WaitForOptionsPresenter(DialoguePresenterBase? presenter)
-        {
-            if (presenter == null)
-            {
-                return;
-            }
-
-            var result = await presenter.RunOptionsAsync(localisedOptions, optionCancellationSource.Token);
-            if (!IsInstanceValid(this))
-            {
-                return;
-            }
-
-            if (result != null)
-            {
-                // We no longer need the other presenters, so tell them to stop
-                // by cancelling the option selection.
-                optionCancellationSource.Cancel();
-                dialogueSelectionTCS.TrySetResult(result);
-            }
-        }
-
-        async YarnTask WaitForGDScriptPresenter(Godot.Node gdScriptPresenter)
-        {
-            const string gdscriptMethodName = "run_options_async";
-            if (!gdScriptPresenter.HasMethod(gdscriptMethodName))
-            {
-                return;
-            }
-
-            const int noOptionSelected = -99;
-            int selectedOption = noOptionSelected;
-            var methodReturn = gdScriptPresenter.Call(gdscriptMethodName,
-                DialogueOptionsToDictArray(localisedOptions),
-                Callable.From((int gdScriptSetOption) => selectedOption = gdScriptSetOption));
+    // private async YarnTask RunLocalisedLine(LocalizedLine localisedLine)
+    // {
+    //     // Create a new cancellation source for this line, linked to the
+    //     // dialogue cancellation (if we have one). Dispose of the previous one,
+    //     // if we have it.
+    //     currentLineCancellationSource?.Dispose();
+    //     currentLineHurryUpSource?.Dispose();
+    //
+    //     if (dialogueCancellationSource != null)
+    //     {
+    //         currentLineCancellationSource =
+    //             CancellationTokenSource.CreateLinkedTokenSource(dialogueCancellationSource.Token);
+    //     }
+    //     else
+    //     {
+    //         currentLineCancellationSource = new CancellationTokenSource();
+    //     }
+    //
+    //     // now we make a new dependant hurry up cancellation token
+    //     currentLineHurryUpSource =
+    //         CancellationTokenSource.CreateLinkedTokenSource(currentLineCancellationSource.Token);
+    //     var metaToken = new LineCancellationToken
+    //     {
+    //         NextLineToken = currentLineCancellationSource.Token,
+    //         HurryUpToken = currentLineHurryUpSource.Token,
+    //     };
+    //
+    //     var pendingTasks = new HashSet<YarnTask>();
+    //     dialoguePresenters ??= [];
+    //     foreach (var presenter in this.dialoguePresenters)
+    //     {
+    //         if (!IsInstanceValid(presenter))
+    //         {
+    //             // The presenter doesn't exist. Skip it.
+    //             continue;
+    //         }
+    //
+    //         if (presenter is DialoguePresenterBase asyncPresenter)
+    //         {
+    //             // Tell all of our presenters to run this line, and give them a
+    //             // cancellation token they can use to interrupt the line if needed.
+    //
+    //             async YarnTask RunLineAndInvokeCompletion(LineCancellationToken token)
+    //             {
+    //                 try
+    //                 {
+    //                     // Run the line and wait for it to finish
+    //                     await asyncPresenter.RunLineAsync(localisedLine, token);
+    //                 }
+    //                 catch (Exception e)
+    //                 {
+    //                     GD.PushError(e, presenter);
+    //                 }
+    //             }
+    //
+    //             YarnTask task = RunLineAndInvokeCompletion(metaToken);
+    //
+    //             pendingTasks.Add(task);
+    //         }
+    //         else if (presenter.GetScript().Obj != null && presenter.GetScript().As<Resource>() is GDScript)
+    //         {
+    //             async YarnTask WaitForGDScriptPresenter(Godot.Node gdscriptPresenter)
+    //             {
+    //                 const string gdscriptMethodName = "run_line_async";
+    //                 if (!gdscriptPresenter.HasMethod(gdscriptMethodName))
+    //                 {
+    //                     return;
+    //                 }
+    //
+    //                 var methodReturn = gdscriptPresenter.Call(gdscriptMethodName,
+    //                     LocalizedLineToDict(localisedLine));
+    //                 if (methodReturn.Obj != null &&
+    //                     methodReturn.As<GodotObject>().GetClass() == "GDScriptFunctionState")
+    //                 {
+    //                     //  GDScript method with await statements - wait for them to finish.
+    //                     await ((SceneTree)Engine.GetMainLoop()).ToSignal(methodReturn.AsGodotObject(), "completed");
+    //                 }
+    //             }
+    //
+    //             pendingTasks.Add(WaitForGDScriptPresenter(presenter));
+    //         }
+    //     }
+    //
+    //     // Wait for all line presenter tasks to finish delivering the line.
+    //     await YarnTask.WhenAll(pendingTasks);
+    //     if (!IsInstanceValid(this))
+    //     {
+    //         // dialogue runner may have been deleted while awaiting.
+    //         return;
+    //     }
+    //     // We're done; dispose of the cancellation sources. (Null-check them because if we're leaving play mode, then these references may no longer be valid.)
+    //
+    //     currentLineCancellationSource?.Dispose();
+    //     currentLineCancellationSource = null;
+    //
+    //     currentLineHurryUpSource?.Dispose();
+    //     currentLineHurryUpSource = null;
+    // }
 
 
-            if (methodReturn.Obj != null && methodReturn.As<GodotObject>().GetClass() == "GDScriptFunctionState")
-            {
-                // callable is from GDScript with await statements
-                await ((SceneTree)Engine.GetMainLoop()).ToSignal(methodReturn.AsGodotObject(), "completed");
-            }
-
-            if (!IsInstanceValid(this))
-            {
-                return;
-            }
-
-            // selectedOption will be set by the Callable sent to the GDScript presenter.
-
-            await YarnTask.NextFrame();
-            if (!IsInstanceValid(this))
-            {
-                // dialogue runner may have been deleted while awaiting.
-                return;
-            }
-
-
-            // if we got this far, selectedOption is not null anymore
-            DialogueOption? result =
-                localisedOptions.FirstOrDefault(option => option.DialogueOptionID == selectedOption);
-
-            dialogueSelectionTCS.TrySetResult(result);
-        }
-
-        var pendingTasks = new List<YarnTask>();
-        dialoguePresenters ??= [];
-        foreach (var presenter in this.dialoguePresenters)
-        {
-            if (!IsInstanceValid(presenter))
-            {
-                continue;
-            }
-
-            if (presenter is DialoguePresenterBase asyncPresenter)
-            {
-                pendingTasks.Add(WaitForOptionsPresenter(asyncPresenter));
-            }
-            else if (presenter.GetScript().Obj is GDScript)
-            {
-                pendingTasks.Add(WaitForGDScriptPresenter(presenter));
-            }
-        }
-
-        await YarnTask.WhenAll(pendingTasks);
-        if (!IsInstanceValid(this))
-        {
-            // dialogue runner may have been deleted while awaiting.
-            return;
-        }
-
-        // at this point now every presenter has finished their handling of the options
-        // the first one to return a non-null value will be the one that is chosen option
-        // or if everyone returned null that's an error
-        DialogueOption? selectedOption;
-
-        try
-        {
-            selectedOption = await dialogueSelectionTCS.Task;
-        }
-        catch (Exception e)
-        {
-            // If a presenter threw an exception while getting the option,
-            // propagate it
-            GD.PushError(e);
-            return;
-            // throw;
-        }
-
-        if (!IsInstanceValid(this))
-        {
-            return;
-        }
-
-        optionCancellationSource.Dispose();
-
-        if (dialogueCancellationSource?.IsCancellationRequested ?? false)
-        {
-            // We received a request to cancel dialogue while waiting for a
-            // choice. Stop here, and do not provide it to the Dialogue.
-            return;
-        }
-
-        if (selectedOption == null)
-        {
-            if (allowOptionFallthrough)
-            {
-                Dialogue.SetSelectedOption(Dialogue.NoOptionSelected);
-            }
-            else
-            {
-                // None of our option views returned an option, and our dialogue wasn't cancelled, and we've said we don't want to do fallthrough.
-                // That's not allowed, because we don't know what to do next!
-                GD.PushError(
-                    $"All presenters have returned from {nameof(DialoguePresenterBase.RunOptionsAsync)} but none returned an option, and fallthrough is disabled. This is not allowed.");
-                return;
-            }
-        }
-        else
-        {
-            Dialogue.SetSelectedOption(selectedOption.DialogueOptionID);
-
-
-            if (runSelectedOptionAsLine)
-            {
-                // Run the selected option's line content as though we had received
-                // it as a line.
-                await RunLocalisedLine(selectedOption.Line);
-            }
-        }
-
-        if (dialogueCancellationSource?.IsCancellationRequested ?? false)
-        {
-            // Our dialogue has been cancelled. Don't continue the dialogue.
-            return;
-        }
-        else
-        {
-            // Proceed to the next piece of dialogue content.
-            Dialogue.Continue();
-        }
-    }
-
+    // private async YarnTask OnOptionsReceivedAsync(OptionSet options)
+    // {
+    //     // Create a cancellation source that represents 'we don't need you to
+    //     // select an option anymore'. Link it to the dialogue cancellation
+    //     // source, so that if dialogue gets cancelled, all options get
+    //     // cancelled.
+    //     CancellationTokenSource optionCancellationSource;
+    //     if (dialogueCancellationSource != null)
+    //     {
+    //         optionCancellationSource =
+    //             CancellationTokenSource.CreateLinkedTokenSource(dialogueCancellationSource.Token);
+    //     }
+    //     else
+    //     {
+    //         optionCancellationSource = new CancellationTokenSource();
+    //     }
+    //
+    //     DialogueOption[] localisedOptions = new DialogueOption[options.Options.Length];
+    //     for (int i = 0; i < options.Options.Length; i++)
+    //     {
+    //         var opt = options.Options[i];
+    //         LocalizedLine localizedLine =
+    //             await LineProvider.GetLocalizedLineAsync(opt.Line, optionCancellationSource.Token);
+    //         localizedLine.Source = this;
+    //         if (!IsInstanceValid(this))
+    //         {
+    //             return;
+    //         }
+    //
+    //         if (localizedLine == LocalizedLine.InvalidLine)
+    //         {
+    //             GD.PushError($"Failed to get a localised line for line {opt.Line.ID} (option {i + 1})!");
+    //         }
+    //
+    //         localisedOptions[i] = new DialogueOption
+    //         {
+    //             DialogueOptionID = opt.ID,
+    //             IsAvailable = opt.IsAvailable,
+    //             Line = localizedLine,
+    //             TextID = opt.Line.ID,
+    //         };
+    //     }
+    //
+    //     var dialogueSelectionTCS = new YarnTaskCompletionSource<DialogueOption?>();
+    //
+    //     async YarnTask WaitForOptionsPresenter(DialoguePresenterBase? presenter)
+    //     {
+    //         if (presenter == null)
+    //         {
+    //             return;
+    //         }
+    //
+    //         var result = await presenter.RunOptionsAsync(localisedOptions, optionCancellationSource.Token);
+    //         if (!IsInstanceValid(this))
+    //         {
+    //             return;
+    //         }
+    //
+    //         if (result != null)
+    //         {
+    //             // We no longer need the other presenters, so tell them to stop
+    //             // by cancelling the option selection.
+    //             optionCancellationSource.Cancel();
+    //             dialogueSelectionTCS.TrySetResult(result);
+    //         }
+    //     }
+    //
+    //     async YarnTask WaitForGDScriptPresenter(Godot.Node gdScriptPresenter)
+    //     {
+    //         const string gdscriptMethodName = "run_options_async";
+    //         if (!gdScriptPresenter.HasMethod(gdscriptMethodName))
+    //         {
+    //             return;
+    //         }
+    //
+    //         const int noOptionSelected = -99;
+    //         int selectedOption = noOptionSelected;
+    //         var methodReturn = gdScriptPresenter.Call(gdscriptMethodName,
+    //             DialogueOptionsToDictArray(localisedOptions),
+    //             Callable.From((int gdScriptSetOption) => selectedOption = gdScriptSetOption));
+    //
+    //
+    //         if (methodReturn.Obj != null && methodReturn.As<GodotObject>().GetClass() == "GDScriptFunctionState")
+    //         {
+    //             // callable is from GDScript with await statements
+    //             await ((SceneTree)Engine.GetMainLoop()).ToSignal(methodReturn.AsGodotObject(), "completed");
+    //         }
+    //
+    //         if (!IsInstanceValid(this))
+    //         {
+    //             return;
+    //         }
+    //
+    //         // selectedOption will be set by the Callable sent to the GDScript presenter.
+    //
+    //         await YarnTask.NextFrame();
+    //         if (!IsInstanceValid(this))
+    //         {
+    //             // dialogue runner may have been deleted while awaiting.
+    //             return;
+    //         }
+    //
+    //
+    //         // if we got this far, selectedOption is not null anymore
+    //         DialogueOption? result =
+    //             localisedOptions.FirstOrDefault(option => option.DialogueOptionID == selectedOption);
+    //
+    //         dialogueSelectionTCS.TrySetResult(result);
+    //     }
+    //
+    //     var pendingTasks = new List<YarnTask>();
+    //     dialoguePresenters ??= [];
+    //     foreach (var presenter in this.dialoguePresenters)
+    //     {
+    //         if (!IsInstanceValid(presenter))
+    //         {
+    //             continue;
+    //         }
+    //
+    //         if (presenter is DialoguePresenterBase asyncPresenter)
+    //         {
+    //             pendingTasks.Add(WaitForOptionsPresenter(asyncPresenter));
+    //         }
+    //         else if (presenter.GetScript().Obj is GDScript)
+    //         {
+    //             pendingTasks.Add(WaitForGDScriptPresenter(presenter));
+    //         }
+    //     }
+    //
+    //     await YarnTask.WhenAll(pendingTasks);
+    //     if (!IsInstanceValid(this))
+    //     {
+    //         // dialogue runner may have been deleted while awaiting.
+    //         return;
+    //     }
+    //
+    //     // at this point now every presenter has finished their handling of the options
+    //     // the first one to return a non-null value will be the one that is chosen option
+    //     // or if everyone returned null that's an error
+    //     DialogueOption? selectedOption;
+    //
+    //     try
+    //     {
+    //         selectedOption = await dialogueSelectionTCS.Task;
+    //     }
+    //     catch (Exception e)
+    //     {
+    //         // If a presenter threw an exception while getting the option,
+    //         // propagate it
+    //         GD.PushError(e);
+    //         return;
+    //         // throw;
+    //     }
+    //
+    //     if (!IsInstanceValid(this))
+    //     {
+    //         return;
+    //     }
+    //
+    //     optionCancellationSource.Dispose();
+    //
+    //     if (dialogueCancellationSource?.IsCancellationRequested ?? false)
+    //     {
+    //         // We received a request to cancel dialogue while waiting for a
+    //         // choice. Stop here, and do not provide it to the Dialogue.
+    //         return;
+    //     }
+    //
+    //     if (selectedOption == null)
+    //     {
+    //         if (allowOptionFallthrough)
+    //         {
+    //             Dialogue.SetSelectedOption(Dialogue.NoOptionSelected);
+    //         }
+    //         else
+    //         {
+    //             // None of our option views returned an option, and our dialogue wasn't cancelled, and we've said we don't want to do fallthrough.
+    //             // That's not allowed, because we don't know what to do next!
+    //             GD.PushError(
+    //                 $"All presenters have returned from {nameof(DialoguePresenterBase.RunOptionsAsync)} but none returned an option, and fallthrough is disabled. This is not allowed.");
+    //             return;
+    //         }
+    //     }
+    //     else
+    //     {
+    //         Dialogue.SetSelectedOption(selectedOption.DialogueOptionID);
+    //
+    //
+    //         if (runSelectedOptionAsLine)
+    //         {
+    //             // Run the selected option's line content as though we had received
+    //             // it as a line.
+    //             await RunLocalisedLine(selectedOption.Line);
+    //         }
+    //     }
+    //
+    //     if (dialogueCancellationSource?.IsCancellationRequested ?? false)
+    //     {
+    //         // Our dialogue has been cancelled. Don't continue the dialogue.
+    //         return;
+    //     }
+    //     else
+    //     {
+    //         // Proceed to the next piece of dialogue content.
+    //         Dialogue.Continue();
+    //     }
+    // }
+    //
 
     /// <inheritdoc />
     public async ValueTask HandleLine(Line line, CancellationToken token)
@@ -1146,7 +1177,7 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
                 {
                     // We no longer need the other views, so tell them to stop
                     // by cancelling the option selection.
-                    currentContentCancellationSource.Cancel();
+                    currentContentCancellationSource?.Cancel();
                     selectedOption = result;
                 }
             }
@@ -1156,7 +1187,7 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
                 // null.) This probably wasn't intended - they should clean
                 // up and return null.
                 GD.PrintErr(
-                    $"Dialogue presenter {view.name} threw an {nameof(System.OperationCanceledException)} when running its {nameof(DialoguePresenterBase.RunOptionsAsync)} method. Dialogue presenters should not throw this exception; instead, clean up any needed user-facing content, and return null.",
+                    $"Dialogue presenter {((Node)view).Name} threw an {nameof(System.OperationCanceledException)} when running its {nameof(DialoguePresenterBase.RunOptionsAsync)} method. Dialogue presenters should not throw this exception; instead, clean up any needed user-facing content, and return null.",
                     view);
             }
             catch (System.Exception ex)
@@ -1171,20 +1202,23 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
         }
 
         var pendingTasks = new List<YarnTask>();
-        this.dialoguePresenters ??= [];
-        foreach (var view in this.dialoguePresenters)
+        dialoguePresenters ??= [];
+        foreach (var view in dialoguePresenters)
         {
-            if (view == null)
+            if (!IsInstanceValid(view))
             {
                 continue;
             }
 
-            if (!view.enabled)
+            if (!view.IsInsideTree())
             {
                 continue;
             }
 
-            pendingTasks.Add(WaitForOptionsView(view));
+            if (view is DialoguePresenterBase dpb)
+            {
+                pendingTasks.Add(WaitForOptionsView(dpb));
+            }
         }
 
         await YarnTask.WhenAll(pendingTasks);
@@ -1260,7 +1294,7 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
 
         this.yarnProject = project;
 
-        Dialogue.SetProgram(project.Program);
+        Dialogue.Program = project.Program;
     }
 
     private void CheckCompilationErrors()
@@ -1327,7 +1361,7 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
         }
 
         dialogueCancellationSource =
-            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, this.destroyCancellationToken);
+            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, destroyCancellationToken!.Token);
         LineProvider.YarnProject = yarnProject;
 
         Dialogue.Program = yarnProject.Program;
@@ -1336,19 +1370,23 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
         ApplySaliencyStrategy();
 
         var tasks = new List<YarnTask>();
-        foreach (var view in DialoguePresenters)
+        dialoguePresenters ??= [];
+        foreach (var view in dialoguePresenters)
         {
-            if (view == null)
+            if (!IsInstanceValid(view))
             {
                 continue;
             }
 
-            if (view.enabled == false)
+            if (!view.IsInsideTree())
             {
                 continue;
             }
 
-            tasks.Add(view.OnDialogueStartedAsync(dialogueCancellationSource.Token));
+            if (view is DialoguePresenterBase dpb)
+            {
+                tasks.Add(dpb.OnDialogueStartedAsync(dialogueCancellationSource.Token));
+            }
         }
 
         await YarnTask.WhenAll(tasks);
@@ -1362,6 +1400,7 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
         dialogueCancellationSource?.Dispose();
         dialogueCancellationSource = null;
     }
+
     /// <summary>
     /// Sets the saliency strategy based on the value set inside of the Inspector.
     /// This is called when StartDialogue is run.
@@ -1374,6 +1413,7 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
         {
             return;
         }
+
         // likewise for variable storage
         if (this.VariableStorage == null)
         {
@@ -1383,10 +1423,12 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
         switch (this.saliencyStrategy)
         {
             case SaliencyStrategy.RandomBestLeastRecentlyViewed:
-                this.dialogue.ContentSaliencyStrategy = new Saliency.RandomBestLeastRecentlyViewedSaliencyStrategy(this.VariableStorage);
+                this.dialogue.ContentSaliencyStrategy =
+                    new Yarn.Saliency.RandomBestLeastRecentlyViewedSaliencyStrategy(this.VariableStorage);
                 return;
             case SaliencyStrategy.FirstBestLeastRecentlyViewed:
-                this.dialogue.ContentSaliencyStrategy = new Yarn.Saliency.BestLeastRecentlyViewedSaliencyStrategy(this.VariableStorage);
+                this.dialogue.ContentSaliencyStrategy =
+                    new Yarn.Saliency.BestLeastRecentlyViewedSaliencyStrategy(this.VariableStorage);
                 return;
             case SaliencyStrategy.Best:
                 this.dialogue.ContentSaliencyStrategy = new Yarn.Saliency.BestSaliencyStrategy();
