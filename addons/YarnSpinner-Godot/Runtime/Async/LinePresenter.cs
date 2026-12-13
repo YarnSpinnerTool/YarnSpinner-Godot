@@ -188,7 +188,7 @@ public partial class LinePresenter : Node, DialoguePresenterBase
 
 
     /// <inheritdoc/>
-    public YarnTask OnDialogueCompleteAsync()
+    public YarnTask OnDialogueCompleteAsync(CancellationToken token)
     {
         if (IsInstanceValid(presenterControl))
         {
@@ -202,7 +202,7 @@ public partial class LinePresenter : Node, DialoguePresenterBase
     public IAsyncTypewriter? Typewriter { get; set; }
 
     /// <inheritdoc/>
-    public YarnTask OnDialogueStartedAsync()
+    public YarnTask OnDialogueStartedAsync(CancellationToken token)
     {
         return YarnTask.CompletedTask;
     }
@@ -355,11 +355,11 @@ public partial class LinePresenter : Node, DialoguePresenterBase
         // if we are set to autoadvance how long do we hold for before continuing?
         if (autoAdvance)
         {
-            await YarnTask.Delay((int)(autoAdvanceDelay * 1000), token.NextLineToken).SuppressCancellationThrow();
+            await YarnTask.Delay((int)(autoAdvanceDelay * 1000), token.NextContentToken).SuppressCancellationThrow();
         }
         else
         {
-            await YarnTask.WaitUntilCanceled(token.NextLineToken).SuppressCancellationThrow();
+            await YarnTask.WaitUntilCanceled(token.NextContentToken).SuppressCancellationThrow();
         }
 
         if (!IsInstanceValid(this))

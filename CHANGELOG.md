@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.4.0] 2026-TODO
+
+* Updated `YarnSpinner` and `YarnSpinner.Compiler` dependencies to 3.3.2. See [here](https://github.com/YarnSpinnerTool/YarnSpinner/blob/main/CHANGELOG.md) for details of fixes and enhancements in the compiler.
+* Breaking Change: The following signals are removed from `DialogueRunner`: `onNodeStart`, `onNodeComplete`, `onDialogueStart`, `onDialogueComplete`, `onUnhandledCommand`. For the first four mentioned, use a presenter implementing the equivalent overrideable method rather than the signal. 
+
 ## [0.3.23] 2026-10-06
 
 * Updated YarnSpinner and YarnSpinner.Compiler dependencies to 3.2.2. See internal updates in the release notes for 3.2.1 and 3.2.2 [here](https://github.com/YarnSpinnerTool/YarnSpinner/blob/main/CHANGELOG.md#321-2026-05-05).

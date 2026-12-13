@@ -48,8 +48,8 @@ public partial class VisualNovelManager : Node
         _colorOverlay = GetNode<ColorRect>(_colorOverlayPath);
         _dialogueRunner = GetNode<DialogueRunner>(_dialogueRunnerPath);
 
-
-        _dialogueRunner.onDialogueComplete += OnDialogueComplete;
+        // todo fix samples
+        // _dialogueRunner.onDialogueComplete += OnDialogueComplete;
         _englishButton.GrabFocus();
     }
 
@@ -59,7 +59,7 @@ public partial class VisualNovelManager : Node
         ((TextLineProvider)_dialogueRunner.lineProvider).textLanguageCode = locale;
         _dialogueStartUi.Visible = false;
         _dialogueCanvas.Visible = true;
-        _dialogueRunner.StartDialogue("Start").Forget();
+        _dialogueRunner.StartDialogue("Start");
     }
 
     private void OnDialogueComplete()

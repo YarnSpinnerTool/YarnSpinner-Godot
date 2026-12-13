@@ -27,7 +27,7 @@
     <None Include="**\*.gd" />
     <Compile Remove="Generated\**" />
     <!-- For SQL variable storage sample -->
-    <PackageReference Include="sqlite-net-pcl" Version="1.9.172" />
+    <PackageReference Include="sqlite-net-pcl" Version="1.11.285" />
   </ItemGroup>
 
   <!-- How to include the plugin code in your .csproj -->

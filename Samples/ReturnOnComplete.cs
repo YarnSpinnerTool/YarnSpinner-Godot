@@ -11,6 +11,7 @@ public partial class ReturnOnComplete : Node
 	// Called when the node enters the scene tree for the first time.
 	public override void _Ready()
 	{
-		dialogueRunner.onDialogueComplete += SampleEntryPoint.Return;
+		// todo fix samples
+	 // 	dialogueRunner.onDialogueComplete += SampleEntryPoint.Return;
 	}
 }

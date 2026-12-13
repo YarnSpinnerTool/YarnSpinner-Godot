@@ -15,7 +15,8 @@ public partial class SpaceSample : Node
     public override void _Ready()
     {
         _instance = this;
-        dialogueRunner.onDialogueComplete += OnDialogueComplete;
+        // todo: fix samples
+        // dialogueRunner.onDialogueComplete += OnDialogueComplete;
     }
     
     [YarnCommand("setsprite")]

@@ -523,8 +523,6 @@ public static class YarnProjectEditorUtility
                 return null;
             }
 
-            var library = Actions.GetLibrary();
-
             IEnumerable<Diagnostic> errors;
             project.ProjectErrors = Array.Empty<YarnProjectError>();
 
@@ -536,21 +534,7 @@ public static class YarnProjectEditorUtility
             CompilationResult? compilationResult = new CompilationResult();
             if (scriptAbsolutePaths.Count > 0)
             {
-                // Get all function declarations found in the Unity project
-                var functionDeclarationReceiver = new FunctionDeclarationReceiver();
-
-                foreach (var registrationAction in Actions.ActionRegistrationMethods)
-                {
-                    registrationAction(functionDeclarationReceiver, RegistrationType.Compilation);
-                }
-
-                var job = CompilationJob.CreateFromFiles(scriptAbsolutePaths);
-                // job.VariableDeclarations = localDeclarations;
-                job.CompilationType = CompilationJob.Type.FullCompilation;
-                job.Library = library;
-                job.LanguageVersion = project.JSONProject.FileVersion;
-                job.Declarations = functionDeclarationReceiver.FunctionDeclarations;
-
+                var job = CompilationJob.CreateFromProject(project.JSONProject);
                 compilationResult = Yarn.Compiler.Compiler.Compile(job);
 
                 errors = compilationResult.Diagnostics.Where(d =>
@@ -884,7 +868,6 @@ public static class YarnProjectEditorUtility
         var stopwatch = Stopwatch.StartNew();
 #endif
 
-        var library = new Library();
 
         // Compile all of these, and get whatever existing string tags
         // they had. Do each in isolation so that we can continue even
@@ -894,8 +877,8 @@ public static class YarnProjectEditorUtility
             // Compile this script in strings-only mode to get
             // string entries
             var compilationJob = CompilationJob.CreateFromFiles(ProjectSettings.GlobalizePath(path));
+            compilationJob.LanguageVersion = project.JSONProject.FileVersion;
             compilationJob.CompilationType = CompilationJob.Type.StringsOnly;
-            compilationJob.Library = library;
             var result = Yarn.Compiler.Compiler.Compile(compilationJob);
 
             bool containsErrors = result.Diagnostics

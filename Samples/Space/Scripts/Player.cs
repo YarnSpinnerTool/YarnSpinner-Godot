@@ -24,10 +24,12 @@ public partial class Player : CharacterBody2D
     private const int NPC_LAYER = 2; // NPCs in the demo are in layer 2
 
     public override void _Ready()
+ 
     {
-        DialogueRunner.onDialogueComplete += SetDialogueNotPlaying;
-        DialogueRunner.onDialogueStart += DialogueStarted;
-        DialogueRunner.onNodeComplete += NodeCompleted;
+        // todo fix samples
+        // DialogueRunner.onDialogueComplete += SetDialogueNotPlaying;
+        // DialogueRunner.onDialogueStart += DialogueStarted;
+        // DialogueRunner.onNodeComplete += NodeCompleted;
     }
     public override void _PhysicsProcess(double delta)
     {
@@ -72,7 +74,7 @@ public partial class Player : CharacterBody2D
                     {
                         var target = colliderNode.GetNode<DialogueTarget>(nameof(DialogueTarget));
                         _dialoguePlaying = true;
-                        DialogueRunner.StartDialogue(target.nodeName).Forget();
+                        DialogueRunner.StartDialogue(target.nodeName);
                         break;
                     }
                 }
