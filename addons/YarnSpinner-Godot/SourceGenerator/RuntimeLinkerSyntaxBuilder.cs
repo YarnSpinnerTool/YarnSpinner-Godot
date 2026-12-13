@@ -10,7 +10,7 @@ using System.Collections.Generic;
 using Yarn.Shared;
 
 /// <summary>
-/// Creates the necessary code to find and register any runtime actions with Unity.
+/// Creates the necessary code to find and register any runtime actions with Godot.
 /// This is essentially the otherside of registering actions, covering the situations (mostly private methods) that can't be done via compiletime invocation
 /// </summary>
 public class RuntimeLinkerSyntaxBuilder

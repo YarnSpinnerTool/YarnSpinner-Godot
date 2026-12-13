@@ -11,7 +11,7 @@ using System.Linq;
 using Yarn.Shared;
 
 /// <summary>
-/// Responsible for the actual conversion from yarn actions into a valid C# file that can invoke them in Unity.
+/// Responsible for the actual conversion from yarn actions into a valid C# file that can invoke them in Godot.
 /// </summary>
 /// <remarks>
 /// This is the compile time version of this feature.
@@ -251,7 +251,7 @@ public class CompileTimeSyntaxBuilder
                                     builder.AppendLine("var gameObjectTarget = DialogueRunner.FindChild(gameObjectTargetName);");
                                     using(builder.EnterBlock("if (gameObjectTarget == null)"))
                                     {
-                                        builder.AppendLine($"""throw new System.ArgumentException($"Unable to identify a node called '{gameObjectTargetName}'");""");
+                                        builder.AppendLine("""throw new System.ArgumentException($"Unable to identify a node called '{gameObjectTargetName}'");""");
                                     }
                                     builder.AppendLine($"var target = YarnSpinnerGodot.Actions.FindTypedNodeInChildren(gameObjectTarget, {action.containingTypeFullName});");
                                     using(builder.EnterBlock("if (target == null)"))
