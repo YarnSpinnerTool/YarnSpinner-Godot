@@ -1211,7 +1211,7 @@ public partial class Actions : IActionRegistration
     }
 
 
-    private static Node? FindTypedNodeInChildren(Node node, Type type)
+    public static Node? FindTypedNodeInChildren(Node node, Type type)
     {
         if (type.IsInstanceOfType(node))
         {

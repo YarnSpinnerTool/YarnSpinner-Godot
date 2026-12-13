@@ -306,6 +306,7 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
     {
         base._EnterTree();
         dialogueCancellationCompletion = new();
+        destroyCancellationToken = new();
     }
 
     /// <summary>
@@ -1337,10 +1338,12 @@ public partial class DialogueRunner : Godot.Node, IDialogueResponder, IContentSo
     /// <param name="nodeName">The name of the node to run.</param>
     public async YarnTask RunDialogue(string nodeName, CancellationToken cancellationToken = default)
     {
-        if (yarnProject == null)
+        if (!IsInstanceValid(yarnProject ))
         {
-            GD.PrintErr($"Can't start dialogue: no Yarn Project has been configured.", this);
+            GD.PrintErr("Can't start dialogue: no Yarn Project has been configured.", this);
             return;
+            // the text is jiggly and I don't know why ?? 
+            // hello world here is my jiggly text
         }
 
         if (yarnProject.Program == null)

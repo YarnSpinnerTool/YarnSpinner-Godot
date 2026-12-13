@@ -248,12 +248,12 @@ public class CompileTimeSyntaxBuilder
                                 case ParameterTypes.UnityComponent:
 
                                     builder.AppendLine("var gameObjectTargetName = parameters[0].ToString(System.Globalization.CultureInfo.InvariantCulture);");
-                                    builder.AppendLine("var gameObjectTarget = GameObject.Find(gameObjectTargetName);");
+                                    builder.AppendLine("var gameObjectTarget = DialogueRunner.FindChild(gameObjectTargetName);");
                                     using(builder.EnterBlock("if (gameObjectTarget == null)"))
                                     {
-                                        builder.AppendLine("""throw new System.ArgumentException($"Unable to identify a game object called '{gameObjectTargetName}'");""");
+                                        builder.AppendLine($"""throw new System.ArgumentException($"Unable to identify a node called '{gameObjectTargetName}'");""");
                                     }
-                                    builder.AppendLine($"var target = gameObjectTarget.GetComponentInChildren<{action.containingTypeFullName}>();");
+                                    builder.AppendLine($"var target = YarnSpinnerGodot.Actions.FindTypedNodeInChildren(gameObjectTarget, {action.containingTypeFullName});");
                                     using(builder.EnterBlock("if (target == null)"))
                                     {
                                         builder.AppendFormat("""throw new System.ArgumentException($"Unable to find a '{0}' on '{{gameObjectTargetName}}'");""", action.containingTypeShortName);
